@@ -35,11 +35,12 @@ class ReportTests(unittest.TestCase):
         self.assertIn('Surface 请求已提交', report)
         self.assertNotIn('画布球心', format_report({}))
 
-    def test_launch_display_mode_is_explicit_and_old_reports_are_unknown(self):
+    def test_display_mode_only_appears_for_archived_reports_with_a_setting(self):
         for settings, expected in (({'launch_extrapolation':True}, '发射段外推'),
-                                   ({'launch_extrapolation':False}, '原始显示'),
-                                   ({}, '未记录')):
+                                   ({'launch_extrapolation':False}, '原始显示')):
             self.assertIn('弹珠显示：'+expected, format_report({'settings':settings}))
+        for settings in ({}, {'ball_motion':'completed_substeps_v1'}):
+            self.assertNotIn('弹珠显示：', format_report({'settings':settings}))
 
     def test_swap_belongs_to_next_interval_and_accumulators_reset(self):
         clock=[0.];cpu=[0.]

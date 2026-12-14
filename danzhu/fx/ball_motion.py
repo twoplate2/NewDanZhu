@@ -4,7 +4,6 @@ from collections import deque
 import math
 
 from ..config import FIXED_DT, SUBSTEPS
-from .launch_motion import launch_draw_position
 
 
 class BallMotion:
@@ -56,24 +55,16 @@ class BallMotion:
         # 先落袋的物理步可能不到六个子步，之后留在地面，不能读上一步的旧数据。
         return min(self.count, max(0., (remainder + self.offset) * SUBSTEPS / FIXED_DT))
 
-    def pose(self, game):
+    def pose(self, remainder):
         if not self.count:
-            x, y = launch_draw_position(game)
-            return x, y, self.angle
-        phase = self.phase(game._accumulator)
+            return self.ball.x, self.ball.y, self.angle
+        phase = self.phase(remainder)
         i = min(int(phase), self.count - 1)
         f = phase - i
         a, b = self.points[i], self.points[i + 1]
         x = a[0] + (b[0] - a[0]) * f
         y = a[1] + (b[1] - a[1]) * f
         spin = a[2] + (b[2] - a[2]) * f
-        # 可选的发射段外推在起飞时生效，提前在直线段内平滑交还给实测轨迹。
-        # 按模拟时间过渡，避免导流弧处突然退回一个主步。
-        if game.launch_extrapolation and game.state == 'flying' and self.start < 18 * SUBSTEPS:
-            age = (self.start + phase) / SUBSTEPS
-            u = min(1., max(0., (age - 6.) / 12.))
-            _, predicted_y = launch_draw_position(game)
-            y += (predicted_y - y) * (1. - u * u * (3. - 2. * u))
         return x, y, spin
 
 
@@ -81,5 +72,5 @@ def ball_draw_pose(game):
     b = game.ball
     motion = getattr(game, 'ball_motion', None)
     if motion is not None and motion.ball is b and game.state in ('flying', 'landing', 'misfire'):
-        return motion.pose(game)
+        return motion.pose(game._accumulator)
     return b.x, b.y, getattr(b, 'spin', 0.)

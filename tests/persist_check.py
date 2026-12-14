@@ -11,7 +11,7 @@
 * `tests/fx_gates.py` 只做静态源码比对；
 * `tests/bench_smoke.py` 跑的是入口。
 
-⇒ 于是「写下去的是不是那 11 个键」「读回来时**白名单**拦不拦得住坏值」这两件事
+⇒ 于是「写下去的是不是预期的键」「读回来时**白名单**拦不拦得住坏值」这两件事
 **一条断言都没有**。而白名单正是老版踩过的坑：读档不设白名单 ⇒ 一个坏 config
 就能把 `rtp_target` 写成隐藏档、把 `round_plays` 写得比 `max_plays` 还大。
 
@@ -49,7 +49,7 @@ def check(ok, name, detail=""):
 
 
 CFG_KEYS = ("max_plays", "rtp_target", "bet", "balance", "round_plays",
-            "plays", "hits", "fps_cap_setting", "power_grain", "prefer_fast_cores", "launch_extrapolation")
+            "plays", "hits", "fps_cap_setting", "power_grain", "prefer_fast_cores")
 
 
 def _game(path, **kw):
@@ -75,7 +75,6 @@ def main():
     g.fps_cap_setting = 90
     g.power_grain = "每5秒"
     g.prefer_fast_cores = False  # 显式关闭必须能覆盖新版默认开启。
-    g.launch_extrapolation = True
     g._save_config()
     check(os.path.exists(path), "落盘文件已生成", path)
     with io.open(path, encoding="utf-8") as f:
@@ -91,7 +90,7 @@ def main():
     print("\n== 二、读回来逐字段复原 ==")
     g2 = _game(path)
     got = {k: getattr(g2, k) for k in CFG_KEYS}
-    want = dict(zip(CFG_KEYS, (100, 2.0, 50, 4321, 7, 21, 9, 90, "每5秒", False, True)))
+    want = dict(zip(CFG_KEYS, (100, 2.0, 50, 4321, 7, 21, 9, 90, "每5秒", False)))
     bad = {k: (want[k], got[k]) for k in CFG_KEYS if got[k] != want[k]}
     check(not bad, "%d 个字段逐个复原" % len(CFG_KEYS), "" if not bad else repr(bad))
     check(g2.display_balance == 4321.0 and g2._anim_target_balance == 4321.0,

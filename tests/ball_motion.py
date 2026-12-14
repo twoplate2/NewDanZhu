@@ -13,10 +13,9 @@ from danzhu.geo import build_geo
 from danzhu.physics import advance_flight, launch_ball
 
 
-def launch(seed=24, power=1., extrapolate=False):
+def launch(seed=24, power=1.):
     random.seed(seed)
     g = Game(wall_clock=lambda: 0., voice_duration=lambda _: .1)
-    g.launch_extrapolation = extrapolate
     g.start_charge()
     g.power = power
     g.launch()
@@ -123,17 +122,20 @@ class BallMotionTests(unittest.TestCase):
         self.assertEqual(g.state, 'ready')
         self.assertIsNone(g.ball_motion)
 
-    def test_extrapolation_handoff_is_monotone_before_guide(self):
+    def test_original_launch_has_no_prediction_then_moves_monotonically(self):
         for hz in (60, 120, 144, 165, 240):
             for power in (.15, .5, 1.):
-                g = launch(power=power, extrapolate=True)
+                g = launch(power=power)
                 y = g.ball.y
                 for _ in range(hz):
                     g.step(1/hz)
                     if g.ball.arc_ease is not None:
                         break
                     _, new_y, _ = ball_draw_pose(g)
-                    self.assertLess(new_y, y, (hz, power))
+                    if g.now <= C.FIXED_DT + 1.e-10:
+                        self.assertEqual(new_y, C.PLUNGER_Y)
+                    else:
+                        self.assertLess(new_y, y, (hz, power))
                     self.assertLess(y - new_y, C.LAUNCH_MAX/hz*1.05)
                     y = new_y
                 self.assertIsNotNone(g.ball.arc_ease)

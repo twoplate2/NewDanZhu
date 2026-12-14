@@ -26,7 +26,7 @@
 | 余额回 `START_BEADS`、三个影子字段同步 | `game.py:1319-1323` |
 | `plays/hits/round_plays` 清零、`_round_end_shown` 复位 | `:1324, :1328, :1329` |
 | **`_ev` 里没有 `round_end_popup`** | 补位真的在 `park_ball` 之前跑完了 |
-| 盘上 JSON 被**改写**（`round_plays=0`、11 个键） | `:1340` → `_save_config` |
+| 盘上 JSON 被**改写**（`round_plays=0`、10 个键） | `:1340` → `_save_config` |
 | 事件序列 = `stats → status("已重置") → sound(cash) → controls → restyle_buttons`，且 `notify=False` ⇒ **没有** `toast`/`toast_clear`/`voice_reset_progress` | `:1326→1327→1330→1331`，对比 `:1332-1339` |
 | `round_history` **未新增**、历史文件未被写 | 自动重置**不过** `show_round_end` |
 
@@ -59,7 +59,7 @@ _N = [0]
 FAIL = []
 N_OK = [0]
 CFG_KEYS = ("max_plays", "rtp_target", "bet", "balance", "round_plays",
-            "plays", "hits", "fps_cap_setting", "power_grain", "prefer_fast_cores", "launch_extrapolation")
+            "plays", "hits", "fps_cap_setting", "power_grain", "prefer_fast_cores")
 
 
 def check(ok, name, detail=""):
@@ -168,9 +168,8 @@ def main():
     with io.open(p, encoding="utf-8") as f:
         disk = json.load(f)
     check(set(disk) == set(CFG_KEYS),
-          "落盘键集合**恰好** 11 个", "实得 %s" % sorted(disk))
-    check(disk.get("prefer_fast_cores") is True and disk.get("launch_extrapolation") is False,
-          "旧存档自动重置时补齐性能核和发射段外推的默认设置")
+          "落盘键集合**恰好** %d 个" % len(CFG_KEYS), "实得 %s" % sorted(disk))
+    check(disk.get("prefer_fast_cores") is True, "旧存档自动重置时补齐默认性能核设置")
     check(disk["round_plays"] == 0 and disk["balance"] == START_BEADS,
           "盘上的 round_plays / balance 也被改写（否则下次启动又打满）",
           "round_plays=%s balance=%s" % (disk["round_plays"], disk["balance"]))
@@ -187,8 +186,8 @@ def main():
     with io.open(saved, encoding="utf-8") as f:
         restored = json.load(f)
     check(restored.get("round_plays") == 0 and restored.get("prefer_fast_cores") is False
-          and restored.get("launch_extrapolation") is True,
-          "新存档自动重置时保留玩家选定的性能核和发射段外推设置")
+          and "launch_extrapolation" not in restored,
+          "自动重置时保留性能核设置并移除旧的发射段外推设置")
 
     print("\n== 四、可达集：只有 `round_plays == max_plays` 那一个点 ==")
     # 差一发 ⇒ 不重置

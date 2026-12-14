@@ -11,7 +11,6 @@ from danzhu import config as C
 from danzhu.ui.game_area import GameArea
 from danzhu.ui import text as T
 from danzhu.game import Game
-from danzhu.fx.launch_motion import launch_draw_position
 from danzhu.fx.ball_motion import ball_draw_pose
 from kivy.graphics import Rectangle, RoundedRectangle
 
@@ -58,18 +57,19 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(len(motion.contacts), 0)
         self.assertEqual((b.spin,b.squash), (.8,.95))
 
-    def test_launch_extrapolation_moves_only_position_and_rotation_center(self):
+    def test_launch_pose_is_not_predicted_and_rotation_center_tracks_drawn_position(self):
         game = Game()
         area = GameArea(SimpleNamespace(game=game))
         game.start_charge()
         game.power = 1.0
         game.launch()
-        game.step(1/120)
-        physical = (game.ball.x, game.ball.y, game.ball.spin)
-        for enabled in (False, True, False):
-            game.launch_extrapolation = enabled
-            x, y = launch_draw_position(game)
-            self.assertEqual(y != game.ball.y, enabled)
+        for frame in range(6):
+            game.step(1/120)
+            physical = (game.ball.x, game.ball.y, game.ball.spin)
+            x, y, _ = ball_draw_pose(game)
+            self.assertGreaterEqual(y, game.ball.y)
+            if frame == 0:
+                self.assertEqual(y, C.PLUNGER_Y)
             for scale in (.7, 1., 2.):
                 area.size = (C.CW*scale, C.CH*scale)
                 area.pos = (17, 29)

@@ -99,6 +99,7 @@ def main(rates):
             before = len(root.bench_history)
             capture = sample(hz)
             assert capture.summary['valid'] and capture.summary['complete'], capture.reasons
+            assert 'launch_extrapolation' not in capture.meta['settings']
             assert [s['multiplier'] for s in capture.shots] == [5, 10, 20, 50, 100]
             assert not capture.lost and len(capture.frames) > 20_000
             assert len(root._flip_times) == len(capture.frames) + 1
