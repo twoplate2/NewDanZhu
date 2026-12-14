@@ -7,24 +7,33 @@ import uuid
 
 ACTIVE = [None]
 
+# 五发测试最多采样 120 秒。480 FPS 需要 57,600 个帧间隔，按需追加，不预分配。
+QUICK_FRAME_LIMIT = 60_000
+QUICK_EVENT_LIMIT = 4_096
+
 
 class Capture:
     def __init__(self, mode='fixed_five', probe='light', target=5, watchdog_sec=120.0,
-                 max_records=20000, clock=time.perf_counter, meta=None):
+                 max_records=None, clock=time.perf_counter, meta=None, max_events=None):
         if mode not in ('fixed_five', 'normal') or probe not in ('light', 'full'):
             raise ValueError('unknown capture mode/probe')
         self.clock = clock
         self.started = clock()
         self.deadline = self.started + watchdog_sec
         self.mode, self.probe, self.target = mode, probe, target
-        self.max_records = max_records
+        # 保留 max_records 参数供既有调用方指定帧容量，事件使用独立预算。
+        if max_records is None:
+            max_records = QUICK_FRAME_LIMIT if mode == 'fixed_five' else 20_000
+        if max_events is None:
+            max_events = QUICK_EVENT_LIMIT if mode == 'fixed_five' else 20_000
+        self.max_records, self.max_events = max_records, max_events
         self.meta = dict(meta or {}, session_id=uuid.uuid4().hex, mode=mode, probe=probe,
                          interval_unit='ms', watchdog_sec=watchdog_sec,
                          timing_source='on_flip_application_pre_submit',
                          present_source='unavailable', scene_schema='danzhu.scene.v1')
         self.frames, self.events, self.shots = [], [], []
         self.reasons = []
-        self.lost = 0
+        self.lost_frames = self.lost_events = 0
         self.active = True
         self.loop_id = self.frame_id = self.draw_id = self.flip_id = 0
         self.submitted_loop = -1
@@ -39,21 +48,23 @@ class Capture:
     def shot(self):
         return self.shots[-1] if self.shots else None
 
-    def append(self, dest, value):
-        if len(self.frames) + len(self.events) < self.max_records:
-            dest.append(value)
-        else:
-            self.lost += 1
-            self.invalidate('buffer_overflow')
+    @property
+    def lost(self):
+        return self.lost_frames + self.lost_events
 
     def invalidate(self, reason):
         if reason not in self.reasons:
             self.reasons.append(reason)
 
     def event(self, name, **data):
-        if self.active:
-            self.append(self.events, dict(event=name, monotonic_s=self.clock(),
-                        shot_id=self.shot['shot_id'] if self.shot else None, **data))
+        if not self.active:
+            return
+        if len(self.events) >= self.max_events:
+            self.lost_events += 1
+            self.invalidate('event_buffer_overflow')
+            return
+        self.events.append(dict(event=name, monotonic_s=self.clock(),
+                           shot_id=self.shot['shot_id'] if self.shot else None, **data))
 
     def plan(self, multiplier=None, variant=None, seed=None):
         if self.mode == 'fixed_five' and self.shot and self.shot['state'] != 'visual_finished':
@@ -131,6 +142,8 @@ class Capture:
                                clock_id=self.loop_id, frame_id=self.submitted_loop, flip_id=self.flip_id)
 
     def flip(self, phase, thread_cpu_ms=0.0, process_cpu_ms=0.0, diagnostics=None):
+        if not self.active:
+            return
         now = self.clock()
         self.flip_id += 1
         if self.prev_flip is not None:
@@ -152,7 +165,11 @@ class Capture:
                                          swap_interval_flip_id=None))
             if self.probe == 'full':
                 row['diagnostics_inclusive_ms'] = diagnostics or {}
-            self.append(self.frames, row)
+            if len(self.frames) < self.max_records:
+                self.frames.append(row)
+            else:
+                self.lost_frames += 1
+                self.invalidate('buffer_overflow')
         self.prev_flip = now
         self.calls = 0
         self.wall_ms = self.cpu_ms = 0.0
@@ -185,7 +202,9 @@ class Capture:
             json.dumps(dict(shots=scene, piles=pile), sort_keys=True).encode('utf-8')).hexdigest(), shots=scene)
         self.summary = dict(complete=complete, valid=complete and not self.reasons,
                             invalid_reasons=list(self.reasons), lost_records=self.lost,
-                            frame_count=len(self.frames),
+                            lost_frames=self.lost_frames, lost_events=self.lost_events,
+                            frame_count=len(self.frames), event_count=len(self.events),
+                            frame_limit=self.max_records, event_limit=self.max_events,
                             duration_ms=sum(f['interval_ms'] for f in self.frames))
         return self.summary
 

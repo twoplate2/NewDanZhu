@@ -97,6 +97,49 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(summary['valid'])
         self.assertIn('paused', summary['invalid_reasons'])
 
+    def test_each_buffer_accepts_its_full_budget_and_reports_its_own_loss(self):
+        c = Capture(max_records=2, max_events=2, clock=self.time)
+        c.flip('起点')
+        for _ in range(2):
+            c.event('one')
+            self.time.t += .01
+            c.flip('飞行')
+        self.assertEqual((len(c.frames), len(c.events), c.lost), (2, 2, 0))
+        self.assertEqual(c.reasons, [])
+        c.event('extra')
+        self.assertEqual(c.reasons, ['event_buffer_overflow'])
+        self.time.t += .01
+        c.flip('飞行')
+        summary = c.freeze()
+        self.assertEqual(summary['lost_records'], 2)
+        self.assertEqual(summary['lost_events'], 1)
+        self.assertEqual(summary['lost_frames'], 1)
+        self.assertEqual(summary['frame_count'], 2)
+        self.assertEqual(summary['event_count'], 2)
+        self.assertIn('buffer_overflow', summary['invalid_reasons'])
+        c.event('ignored')
+        c.flip('飞行')
+        self.assertEqual(c.lost, 2)
+
+    def test_480_fps_full_watchdog_budget_and_boundary(self):
+        c = self.c
+        self.assertGreaterEqual(c.max_records, 60_000)
+        c.flip('待机')
+        for i in range(1, c.max_records + 1):
+            self.time.t = i / 480
+            c.flip('飞行')
+            if i % 480 == 0:
+                c.event('second')
+            if i == 57_600:
+                self.assertTrue(c.expired())
+                self.assertEqual(len(c.frames), 57_600)
+        self.assertEqual(c.reasons, [])
+        self.assertEqual(len(c.frames), c.max_records)
+        self.time.t += .01
+        c.flip('飞行')
+        self.assertEqual(c.reasons, ['buffer_overflow'])
+        self.assertEqual(c.lost_frames, 1)
+
     def test_reentry_duplicate_and_incomplete(self):
         self.c.plan(100, 1, 2)
         self.c.scheduled()

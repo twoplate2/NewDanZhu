@@ -104,12 +104,35 @@ def main():
         print('PASS: quick/stress tests hide menu; result close restores it')
 
         with patch.object(root, '_await_prebake'):
-            for reason in ('watchdog_timeout', 'launch_failed', 'buffer_overflow'):
+            before = list(root.bench_history)
+            for reason, text in (('watchdog_timeout', '采样超时'), ('launch_failed', '发射失败'),
+                                 ('buffer_overflow', '帧间隔记录已满'),
+                                 ('event_buffer_overflow', '事件记录已满')):
+                root._status_message('采样无效：buffer_overflow', important=True)
                 click(menu_only(), '开始快速测试')
+                assert not root.status_lbl.text and not root._bench_saved_status
                 root._low_begin('fixed_five')
                 root._low_interrupt(reason)
                 assert not root.game._bench_running
+                pump()
+                errors = popups()
+                assert len(errors) == 1 and errors[0].title == '快速测试未完成'
+                assert any(text in getattr(w, 'text', '') for w in errors[0].content.walk())
+                assert not root._bench_menu_popup._is_open and root.bench_history == before
+                click(errors[0], '关闭')
                 menu_only()
+            # 末帧之后才检测到的数据错误也要给出说明，重复结束回调不能再弹一次。
+            click(menu_only(), '开始快速测试')
+            capture = root._low_begin('fixed_five')
+            capture.invalidate('invalid_monotonic_interval')
+            root._finish_render_sample(0)
+            root._finish_render_sample(0)
+            pump()
+            assert len(popups()) == 1 and popups()[0].title == '快速测试未完成'
+            assert any('帧间隔数据无效' in getattr(w, 'text', '') for w in popups()[0].content.walk())
+            assert root.bench_history == before
+            click(popups()[0], '关闭')
+            menu_only()
             click(menu_only(), '开始快速测试')
             root._low_interrupt('paused')
             assert not popups() and root._bench_menu_on_resume

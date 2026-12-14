@@ -1649,6 +1649,8 @@ class BenchMixin(object):
             return
         if ACTIVE[0] is not None and ACTIVE[0].active or self.game._bench_running:
             return
+        # 常规进度不写右上角，必须显式清掉上一次的错误，再保存测试前状态。
+        self._status_message('')
         self._low_original_balance = self.game.balance if render_only else None
         self._low_timer_seq = self.game._timer_seq
         self._low_render_only = bool(render_only)
@@ -1836,6 +1838,9 @@ class BenchMixin(object):
         capture = getattr(self, "_low_capture", None)
         if capture is None or not capture.active:
             return False
+        if capture.reasons:
+            self._low_interrupt(capture.reasons[0])
+            return False
         if capture.expired():
             self._low_interrupt("watchdog_timeout")
             return False
@@ -1891,12 +1896,49 @@ class BenchMixin(object):
         self._prog_stop()
         _set_keep_awake(False)
         self._act(self.game._controls, True)
-        # 此路径没有结果窗，不能指望结果窗的关闭事件恢复菜单。
-        if getattr(self, '_bench_menu_return', False):
+        if reason and reason not in ('paused', 'stopped'):
+            self._show_quick_failure(reason)
+        elif getattr(self, '_bench_menu_return', False):
             if reason == 'paused':
                 self._bench_menu_on_resume = True
             else:
                 self._restore_bench_menu()
+
+    def _show_quick_failure(self, reason):
+        """失败不产生分数。关闭说明后才返回原菜单，避免提示被菜单挡住。"""
+        capture = getattr(self, '_low_capture', None)
+        if reason == 'buffer_overflow' and capture is not None:
+            message = f'帧间隔记录已满，上限为 {capture.max_records:,} 条。'
+        elif reason == 'event_buffer_overflow' and capture is not None:
+            message = f'事件记录已满，上限为 {capture.max_events:,} 条。'
+        else:
+            message = {
+                'watchdog_timeout': '帧率采样超时，未能完成全部测试。',
+                'launch_failed': '弹珠发射失败。',
+                'invalid_monotonic_interval': '帧间隔数据无效。',
+                'no_intervals': '未采到有效的帧间隔。',
+                'pile_aborted': '落杯动画未完成。',
+                'frame_failed': '游戏画面更新失败。',
+                'draw_failed': '画面绘制失败。',
+                'swap_failed': '画面提交失败。',
+                'incomplete_lifecycle': '弹珠发射或落杯动画未完成。',
+                'overlapping_shot': '上一发未结束，下一发已开始。',
+                'duplicate_or_unplanned_launch': '弹珠发射顺序有误。',
+                'duplicate_or_unlaunched_settle': '弹珠结算顺序有误。',
+            }.get(reason, '帧率采样数据不完整。')
+        content = BoxLayout(orientation='vertical', padding=dp(14), spacing=dp(12))
+        detail = Label(text=message + '\n本次未保存成绩，请关闭后重新测试。',
+                       font_size='15sp', color=hex_rgb(COL_TEXT) + (1,),
+                       size_hint_y=None, halign='center', valign='middle')
+        content.add_widget(self._auto_h(detail, dp(64), dp(8)))
+        close = Button(text='关闭', font_size='16sp', size_hint_y=None, height=dp(46),
+                       background_normal='', background_color=hex_rgb(COL_BTN) + (1,))
+        content.add_widget(close)
+        popup = self._popup(.9, 228, title='快速测试未完成', content=content)
+        close.bind(on_release=popup.dismiss)
+        popup.bind(on_dismiss=self._restore_bench_menu)
+        popup.open()
+        self._popup_fit_content(popup, content)
 
     def _low_interrupt(self, reason):
         if reason == 'stopped':
@@ -1919,7 +1961,6 @@ class BenchMixin(object):
             self.game._anim_pending = False
             self.game.park_ball(reroll=False)
             self._low_restore_fixed(reason)
-            self._status_message("采样无效：" + reason,important=True)
         else:
             _TEXUPD_ACTIVE[0] = False
 
@@ -1954,10 +1995,6 @@ class BenchMixin(object):
         capture = getattr(self, "_low_capture", None)
         if capture is None or not capture.active:
             return
-        if len(self._flip_times) >= capture.max_records:
-            capture.lost += 1
-            self._low_interrupt("buffer_overflow")
-            return
         now = time.perf_counter()
         cpu = time.process_time()
         # ⚠️ **这一格必须真的写**: `_FRAME_THR[0]` 曾经只有"读进帧记录"和"面板打印",
@@ -1970,11 +2007,13 @@ class BenchMixin(object):
         prev = self._flip_times[-1] if self._flip_times else None
         pcpu = self._bench_cpu_prev
         self._bench_cpu_prev = cpu
+        # 第一次提交只给出起点，N 个间隔需要 N+1 个时间戳。容量只在 Capture 中判定。
+        capture.flip(self._bench_tag(), _FRAME_THR[0], (cpu-pcpu)*1000.0,
+                     dict((k, v*1000.0) for k, v in _FRAME_BRK.items()) if capture.probe == "full" else None)
+        if capture.reasons:
+            self._low_interrupt(capture.reasons[0])
+            return
         self._flip_times.append(now)
-        capture = getattr(self, "_low_capture", None)
-        if capture is not None and capture.active:
-            capture.flip(self._bench_tag(), _FRAME_THR[0], (cpu-pcpu)*1000.0,
-                         dict((k, v*1000.0) for k, v in _FRAME_BRK.items()) if capture.probe == "full" else None)
         if prev is not None:
             # ⚠️ 第三个字段是**这一帧真的烧了多少 CPU**(process_time 差)。
             #    光知道"当时在飞行"不够, 必须能分清它是**算出来的**(实算接近帧间隔 ⇒ 处理器
@@ -2079,14 +2118,15 @@ class BenchMixin(object):
 
     def _finish_render_sample(self, dt):
         """停止屏幕采样, 统计真实 FPS/掉帧, 等球落地后启动物理 benchmark。"""
+        if not self._low_capture.active:
+            return
         if getattr(self, "_auto_evt", None):
             self._auto_evt.cancel()
             self._auto_evt = None
         self._low_freeze()
         Window.unbind(on_flip=self._on_flip)
         if not self._low_capture.summary["valid"]:
-            self._low_restore_fixed()
-            self._status_message("采样无效：" + ",".join(self._low_capture.reasons),important=True)
+            self._low_restore_fixed(self._low_capture.reasons[0])
             return
         # 主渲染线程的锁核只属于帧率采样窗口；后续物理跑分会在它自己的工作线程上单独锁核。
         _render_aff_before = getattr(self, "_render_aff_before", None)
