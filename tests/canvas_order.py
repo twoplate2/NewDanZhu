@@ -123,6 +123,11 @@ def main():
             # 152有意增加每球的局部阴影Color/Rectangle，必须紧随该球的PopMatrix，
             # 其余层序仍与原版完全一致。运行时逐球层序另由cup_local_shadows验证。
             o=list(o);at=o.index('PopMatrix')+1;o[at:at]=['Color','Rectangle']
+        if o is not None and cls == 'SpeedCurve' and fn == '_draw':
+            # 1.0.8 在左轴折线之后增加分组点，右轴及其他指令的顺序不变。
+            o = list(o)
+            assert o[-3:] == ['Line', 'Color', 'Line']
+            o.insert(len(o) - 2, 'Ellipse')
         name = "%s.%s" % (cls, fn)
         if o is None or n is None:
             print("  [FAIL] %-26s 抽不到: 老版=%s 新版=%s" % (name, o is None, n is None))
@@ -147,7 +152,7 @@ def main():
         print("门禁结果: 红 %d 项 / 共 %d 项 —— **顺序即层序, 挪一行画面就错**"
               % (bad, len(TARGETS)))
         return 1
-    print("门禁结果: 全绿 —— %d 个方法层序通过（包含152明确新增的每球阴影层）" % len(TARGETS))
+    print("门禁结果: 全绿 —— %d 个方法层序通过（包含每球阴影层和成绩曲线分组点）" % len(TARGETS))
     return 0
 
 

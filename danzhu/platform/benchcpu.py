@@ -51,8 +51,8 @@ SOC_SAMPLE_GAP_SEC = 5.0
 SOC_SUSTAIN_WALL_SEC = 360.0
 SOC_SUSTAIN_WINDOW_CPU_SEC = 1.0
 
-# 面板上"连续采样成绩"那一行的**抽点间隔(秒)**。⚠️ 文案里的数字与抽点步长共用这一个常量
-#    (两边各写一个 10 迟早脱钩)。360 秒的局 ⇒ 36 个采样点。
+# 成绩按实际经过时间统计，保留整场原始窗口。传感器沿用各自的采样范围。
+HP_SCORE_TRIM_SEC = 5.0
 HP_SAMPLE_SEC = 10.0
 
 # 功率曲线**前 5 秒不要**(玩家 2026-09-17): 那一段是 CPU 从 idle 冲到满载的**过渡期**(实测从
@@ -465,7 +465,8 @@ def benchmark_trajectories(warmup_cpu_sec=SOC_WARMUP_CPU_SEC,
 
 
 def benchmark_sustained(total_wall_sec=SOC_SUSTAIN_WALL_SEC,
-                        window_cpu_sec=SOC_SUSTAIN_WINDOW_CPU_SEC):
+                        window_cpu_sec=SOC_SUSTAIN_WINDOW_CPU_SEC, *,
+                        window_times=None, started_at=None):
     """**波 2 —— 测高压(衰减)**: 窗口之间**一秒都不停**, 整整压 `total_wall_sec` 秒**真实时间**。
 
     与波 1 的区别就一个 —— **没有间隔**。问的问题也不同:
@@ -475,12 +476,12 @@ def benchmark_sustained(total_wall_sec=SOC_SUSTAIN_WALL_SEC,
     返回 ``(总发数, 总步数, 各窗口步/秒, 各窗口实际CPU秒)``。
     ⚠️ 口径与波 1 **逐字相同**(同一条确定性输入序列、`thread_time` 当分母、用实际消耗的 CPU 秒做除法)
        —— 否则两波的数没法放在一起比。
-    ⚠️⚠️ **外循环按 `time.time()`(真实时间)退出, 不是 CPU 时间**。**窗口本身仍是 1 CPU 秒** ——
+    外循环使用单调时钟。可选 window_times 逐窗记录相对起止秒数，不把算术探针算进物理测量。
+    **窗口本身仍是 1 CPU 秒** ——
        它决定"步/秒"的分母, 不许跟着改。
        副作用: 外循环在**窗口开始前**判条件, 所以最后一个窗口会**多做 ≤ 一个窗口**的活
        ⇒ 总墙钟落在 `[total_wall_sec, total_wall_sec + 约1.4秒]`。
-       ⚠️ **别为了"精确到点"去截断最后一个窗口** —— 那样它的分母会变得很小、样本变噪,
-          而**末窗口正是衰减曲线的关键读数**(`_hp_stats` 的"末")。
+       保留末尾完整窗口供曲线显示，成绩统计只取指定区间。
     """
     geo = build_geo()
     cpu_clock = getattr(time, "thread_time", None) or time.process_time
@@ -489,6 +490,7 @@ def benchmark_sustained(total_wall_sec=SOC_SUSTAIN_WALL_SEC,
         rng = random.Random(seed)
         flights = 0
         frames = 0
+        wall_start = time.perf_counter()
         t0 = cpu_clock()
         while cpu_clock() - t0 < cpu_seconds:
             power = rng.uniform(MISFIRE_POWER, 1.0)
@@ -500,6 +502,8 @@ def benchmark_sustained(total_wall_sec=SOC_SUSTAIN_WALL_SEC,
                     flights += 1
                     break
         used = max(0.000001, cpu_clock() - t0)
+        if window_times is not None:
+            window_times.append((wall_start - t_all, time.perf_counter() - t_all))
         return flights, frames, used
 
     fps_list = []
@@ -512,10 +516,8 @@ def benchmark_sustained(total_wall_sec=SOC_SUSTAIN_WALL_SEC,
     #    ⚠️ 只在**每个窗口后**跑一次(1 CPU 秒的窗口, 探针 0.05 秒) —— 6 分钟里约 360 次, 累计 18 秒
     #       的额外 CPU, 占比 5%。**这是有意的**: 探针必须**全程陪着**, 才追得上温控造成的漂移。
     _SUST_SPEED.clear()
-    # ⚠️ **这里是墙钟**(2026-09-15 改): 与外循环判据同一根尺子。
-    #    旧版用 `cpu_clock()` —— 那是"工作线程自己跑了多久", 与玩家等的真实时间差 1.31 倍。
-    t_all = time.time()
-    while time.time() - t_all < total_wall_sec:
+    t_all = time.perf_counter() if started_at is None else started_at
+    while time.perf_counter() - t_all < total_wall_sec:
         flights, frames, used = _run_once(window_cpu_sec, 12345)
         fps_list.append(frames / used)
         cpu_seconds_list.append(used)

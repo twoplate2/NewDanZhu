@@ -231,7 +231,7 @@ def _hp_score(r):
     _m = r.get('mean')
     if _m is not None:
         try:
-            return int(_m)
+            return int(round(float(_m)))
         except Exception:
             pass
     _w = [x for x in (r.get('windows') or []) if x > 0]

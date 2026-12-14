@@ -17,7 +17,7 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.text import Label as CoreLabel
 from kivy.core.window import Window
-from kivy.graphics import (Color, Line, PopMatrix, PushMatrix, Rectangle, Rotate,
+from kivy.graphics import (Color, Ellipse, Line, PopMatrix, PushMatrix, Rectangle, Rotate,
                            RoundedRectangle)
 from kivy.metrics import dp, sp
 from kivy.properties import BooleanProperty, NumericProperty, StringProperty
@@ -701,7 +701,7 @@ class SpeedCurve(Widget):
 
     def __init__(self, vals, value_decimals=0, flat_min_range=None,
                  vals2=None, times2=None, dt=None, value_decimals2=1,
-                 flat_min_range2=None, unit2='', t_max=None, unit='', **kw):
+                 flat_min_range2=None, unit2='', t_max=None, unit='', score_range=None, **kw):
         """`vals` 是**左轴**序列; 传了 `vals2` 就变成**双轴图**(右轴 = `vals2`)。
 
         ⚠️⚠️ **不传 `vals2` 时逐字走老路径** —— 成绩/频率两条曲线一个字都不受影响。
@@ -711,6 +711,7 @@ class SpeedCurve(Widget):
         """
         super().__init__(**kw)
         self._v = [float(x) for x in (vals or []) if x]
+        self._score_range = score_range
         self._value_decimals = max(0, int(value_decimals))
         self._flat_min_range = (self.Y_FLAT_MIN_RANGE if flat_min_range is None
                                 else max(0.1, float(flat_min_range)))
@@ -808,7 +809,9 @@ class SpeedCurve(Widget):
         else:
             _pts = []
             for _i, _y in enumerate(self._v):
-                _pts.append(x0 + pw * (_i / float(_n - 1)))
+                # 成绩点位于对应的十秒区间中心，首尾刻度显示有效统计边界。
+                fraction = (_i + .5) / _n if self._score_range else _i / float(_n - 1)
+                _pts.append(x0 + pw * fraction)
                 _pts.append(_yy(_y))
         with self.canvas:
             Color(*hex_rgb(COL_BTN_OFF), 0.55)
@@ -826,6 +829,10 @@ class SpeedCurve(Widget):
             # ⚠️ 线宽 **1.0 = 真 1 像素** —— Kivy 的 `Line(width=W)` 画出来是 **2W** 宽。
             #    这一行是**硬编码**, 与 `FpsCurve(line_w=...)` 是**两个旋钮**, 改一处不会连带另一处。
             Line(points=_pts, width=1.0, joint="round")
+            if self._score_range:
+                radius = min(dp(2), pw / _n * .32)
+                for x, y in zip(_pts[::2], _pts[1::2]):
+                    Ellipse(pos=(x - radius, y - radius), size=(2 * radius, 2 * radius))
             if _dual:
                 Color(*hex_rgb(COL_FIRE))
                 Line(points=_pts2, width=1.0, joint="round")
@@ -840,12 +847,12 @@ class SpeedCurve(Widget):
             for _val in (_hi2, _mid2, _lo2):
                 self._txt(self.canvas, _vf2 % _val,
                           x0 + pw + dp(4), _yy2(_val) - dp(5), "left")
-        # 横轴: 单轴印**第几个样本**; 双轴印**秒**(两条长度不同, 只能按时间读)。
-        if _dual:
-            _tm = self._t_max or 1.0
+        # 成绩和双轴图显示秒数，其他单轴图按原采样序号显示。
+        if _dual or self._score_range:
+            start, end = self._score_range or (0., self._t_max or 1.)
             for _k, _frac in ((0, 0.0), (1, 0.5), (2, 1.0)):
                 _an = "left" if _k == 0 else ("right" if _k == 2 else "center")
-                self._txt(self.canvas, "%ds" % int(round(_tm * _frac)),
+                self._txt(self.canvas, "%ds" % int(round(start + (end - start) * _frac)),
                           x0 + pw * _frac, self.y + dp(3), _an)
         else:
             for _k in (0, (_n - 1) // 2, _n - 1):

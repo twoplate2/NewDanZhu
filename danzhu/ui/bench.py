@@ -73,6 +73,7 @@ from .widgets import (FpsCurve, RotPopup, SpeedCurve, STAGE_ORDER, _app_version,
 #     不是原地改 —— from-import 拿到的是导入那一刻的 `()` / `None`, 之后永不更新,
 #     下面「字号预热表 N 项」会**恒印 0**(而真值是 48+4=52), 正是本工程反复防的自证失效。
 #     `_PREBAKE_DONE` 是下标原地改的 list, from-import 没有这个问题。
+from ..bench.sustained import score_windows
 from . import winfx
 from .winfx import _PREBAKE_DONE
 
@@ -82,7 +83,7 @@ from ..config import (BENCH_BOARD, BENCH_SEED, COL_BALL, COL_BTN, COL_BTN_OFF, C
                       COL_DIV, COL_FIRE, COL_SOC, COL_SUB, COL_TEXT, NUM_SLOTS, POWER_GRAIN_K,
                       START_BEADS, VEIL_TITLE_MIN_SEC, _FPS_INFO, hex_rgb)
 from ..platform.benchcpu import (BENCH_TARGET_LAUNCHES, HP_FREQ_TRIM_SEC, HP_PWR_SKIP_SEC,
-                                 HP_SAMPLE_SEC, SOC_SUSTAIN_WALL_SEC, _BENCH_AFF, _BENCH_ALLOC,
+                                 HP_SAMPLE_SEC, HP_SCORE_TRIM_SEC, SOC_SUSTAIN_WALL_SEC, _BENCH_AFF, _BENCH_ALLOC,
                                  _BENCH_CPU_PIN, _BENCH_RENDER_FPS, _BENCH_SPEED, _BENCH_TID_PRIO,
                                  _PHYS_PROG, _PHYS_SLEPT, _PHYS_TOTAL_SEC, _PHYS_WAIT_T0,
                                  _SUST_SPEED, _battery_sampler_start, _battery_temp_c,
@@ -328,8 +329,8 @@ class BenchMixin(object):
             #    ⚠️ 超了就**封顶**, 不造第二句会跳动的文案(「成绩核算中：x秒」已整个删掉 ——
             #    核算实测只要 51 毫秒, 而轮询 0.25 秒一次 ⇒ 那句多数情况下连一帧都画不出来,
             #    删掉零损失)。
-            _w0 = getattr(self, "_hp_wall0", 0.0)
-            _el = (time.time() - _w0) if _w0 else 0.0
+            _w0 = getattr(self, "_hp_started_at", None)
+            _el = (time.perf_counter() - _w0) if _w0 is not None else 0.0
             _cap = int(SOC_SUSTAIN_WALL_SEC)
             return "高压测试：第 %d/%d 秒" % (min(int(_el) + 1, _cap), _cap)
         if self.game._bench_running:
@@ -409,6 +410,10 @@ class BenchMixin(object):
         # ⚠️ **墙钟起点先归零, 由工作线程真正开跑那一刻再盖章**(见 `_run_hp_test`):
         #    中间还隔着 `_wait_idle_then_hp` 等球落地那一段, 盖在这儿会把等待也算成测试时间。
         self._hp_wall0 = 0.0
+        self._hp_started_at = None
+        self._hp_score_data = None
+        self._hp_window_times = []
+        self._hp_fps = []
         self._prog_start()
         # ⚠️ **黑屏与白字不在这里建** —— 本函数可能跑在**工作线程**上, 而它们要碰 Kivy 的
         #    canvas / CoreLabel。**在调用方 `_wait_idle_then_hp`(主线程)那里建。**
@@ -457,6 +462,8 @@ class BenchMixin(object):
         try:
             # 锁核完成后才起墙钟；拓扑探测不计入高压测试时长。
             self._hp_wall0 = time.time()
+            self._hp_started_at = time.perf_counter()
+            self._hp_window_times = []
             # ⚠️ **填"掐头去尾"的窗口**(`HP_FREQ_TRIM_SEC`)。必须在**这里**填、不能在线程起来
             #    时填: 这一段墙钟是**锁核/提权之后**才起的, 而这个窗口必须与它同源。
             #    ⚠️ 填之前 `win[0] == 0` ⇒ 采样线程**一个都不收** —— 上面那几十毫秒的
@@ -466,7 +473,9 @@ class BenchMixin(object):
             _battery_win[0] = _freq_win[0]
             _battery_win[1] = _freq_win[1]
             _fc0, _wt0 = _FRAME_CALLS[0], time.time()
-            _fl, _fr, _fps, _cpu = benchmark_sustained()
+            _fl, _fr, _fps, _cpu = benchmark_sustained(
+                total_wall_sec=SOC_SUSTAIN_WALL_SEC, started_at=self._hp_started_at,
+                window_times=self._hp_window_times)
             _hp_render_fps = (_FRAME_CALLS[0] - _fc0) / max(1e-6, time.time() - _wt0)
         finally:
             # ⚠️ 门禁 L6 是照"finally **首行**"查 `_bench_fps_lock_off(` 配对的 ——
@@ -517,23 +526,16 @@ class BenchMixin(object):
         _mv_ok = [x for x in _pwr["mv"] if x is not None]
         _i_ok = [abs(float(x)) * (0.001 if _pwr["unit"] == "ma" else 1e-6)
                  for x in _pwr["raw"] if x]
-        # 每瓦跑分的分子(平均步/秒) —— ⚠️ 口径必须与 `_hp_result_text` 里那个 `_avg`
-        # **一致**(都只取 >0 的窗口), 否则同一次测试的面板上两行会自相矛盾。
-        _w_ok = [int(x) for x in (_fps or []) if x > 0]
-        _avg_sp = (sum(_w_ok) / float(len(_w_ok))) if _w_ok else None
         _frq.sort()
         _bat_sorted = sorted(self._hp_battery_series)
         self._hp_fps = list(_fps or [])
         self._hp_cpu = list(_cpu or [])
-        # ⚠️ **高压的纯算术探针 + 归一化**(与波 1 同一条规矩): 高压跑分的绝对值同样会被
-        #    "渲染抢内存"污染, 所以也要能归一化。
-        #    归一化 = 首窗步/秒 ÷ 首窗探针 ×1e6 —— ⚠️ **取首窗**, 不是中位:
-        #    高压要回答的是"**一上来能跑多快**"(峰值), 中位会被后面的温控衰减拉低。
         self._hp_speed = [round(float(x), 1) for x in _SUST_SPEED]
-        _hv = [x for x in self._hp_fps if x > 0]
-        _hs = [x for x in self._hp_speed if x > 0]
-        self._hp_norm = (int(round(1000000.0 * _hv[0] / _hs[0]))
-                         if (_hv and _hs and _hs[0] > 0) else 0)
+        self._hp_score_data = score_windows(
+            self._hp_fps, self._hp_window_times, duration=SOC_SUSTAIN_WALL_SEC,
+            trim=HP_SCORE_TRIM_SEC, group_sec=HP_SAMPLE_SEC, probes=self._hp_speed)
+        self._hp_norm = (self._hp_score_data or {}).get('norm', 0)
+        _avg_sp = (self._hp_score_data or {}).get('mean')
         self._hp_freq = {"p50": _frq[len(_frq) // 2] if _frq else 0,
                          "min": _frq[0] if _frq else 0,
                          "max": _frq[-1] if _frq else 0, "n": len(_frq),
@@ -576,11 +578,7 @@ class BenchMixin(object):
             "wh": (round((sum(_raw_ok) / len(_raw_ok))
                          * (len(_pwr["w"]) * _pwr["dt"]) / 3600.0, 3)
                    if _raw_ok else None),
-            # ---- 每瓦跑分 ----
-            # 口径 = **全程平均步/秒 ÷ 全程平均功率**。
-            # ⚠️ 用**全程平均**而不是首窗峰值 —— 压力测试关心的是"持续能效", 首窗那几秒
-            #    还没热起来, 拿它比会把每台机器都高估。
-            # ⚠️ 存进记录才有意义: 这个指标是拿来**跨设备对比**的。
+            # 每W跑分与成绩面板共用有效区间的步速，功耗仍按原传感器策略采集。
             "ppw": (int(round(_avg_sp / (sum(_pwr_ok) / float(len(_pwr_ok)))))
                     if (_avg_sp and _pwr_ok) else None),
             # 热限制等级(Android 10+; 不需要权限)。⚠️ 它是**收尾时刻的一个快照**, 不是全程
@@ -591,16 +589,6 @@ class BenchMixin(object):
             "zones": _thermal_probe(),
         }
         Clock.schedule_once(lambda dt: self._hp_done(), 0)
-
-    def _hp_stats(self):
-        """-> (首, 末, 最低, 中位, 降幅%); 没数据返回 None。"""
-        v = [x for x in (getattr(self, "_hp_fps", None) or []) if x > 0]
-        if not v:
-            return None
-        sv = sorted(v)
-        _d = 100.0 * (v[0] - v[-1]) / v[0] if v[0] > 0 else 0.0
-        return v[0], v[-1], sv[0], sv[len(sv) // 2], _d
-
 
     def _hp_cpu_pin_line(self):
         """高压结果中如实显示**跑分只在哪几个核上跑**。
@@ -651,31 +639,40 @@ class BenchMixin(object):
            —— 那是 android 运行时状态, 记录里没存) ⇒ 详情传空。
         ⚠️ 缺字段一律印「—」, **绝不回填**(老记录没有 `mad` / `windows` 之类)。
         """
-        _w = [int(x) for x in (d.get('windows') or []) if x > 0]
         _sec = float(d.get('sec') or SOC_SUSTAIN_WALL_SEC)
-        _f, _l, _mn = d.get('first'), d.get('last'), d.get('min')
-        _decay = float(d.get('decay') or 0.0)
-        _avg = int(round(sum(_w) / float(len(_w)))) if _w else None
-        _mc = _mad_coef(_w)
-        # ⚠️ 抽点间隔 = **每 `HP_SAMPLE_SEC` 秒一个**(由"固定抽 20 个"改成**按时间**抽:
-        #    一局 360 秒 ⇒ 36 个点)。
-        # ⚠️⚠️ 取的是每段的**中点**, 不是段首: 10 秒一段、共 36 段, 每段取它的正中那一刻
-        #    (5, 15, …, 355)。段首取值会让第一个数落在 t=0(实测偏 +1.6%), 中点是无偏的。
-        #    ⚠️ 窗口**不是**整 1 秒一个(实测 321~331 个窗口摊在 360 秒上 ≈ 1.1 秒/窗) ⇒
-        #       必须按 `秒数 × 窗口数 / 总秒数` 折算, 不能拿"每 10 个窗口"当 10 秒。
-        #    ⚠️ `_sec` 取记录里的(老记录可能是 300 秒口径), 别拿当前常量硬套。
-        # ⚠️⚠️ `_w` 可能是**空的**(老记录根本没存 `windows`) ⇒ 那种情况必须让 `_idx` 保持空、
-        #    由下面印「—」。**别把 `_nseg` 写成 `max(1, ...)` 了事** —— 段数封底 1 之后,
-        #    循环仍会跑一次, 而 `min(len(_w)-1, ...) = -1`、`max(0, -1) = 0` ⇒ `_w[0]`
-        #    直接 IndexError。
-        _idx = []
-        if _w:
-            _nseg = max(1, int(_sec // HP_SAMPLE_SEC))
-            for _k in range(_nseg):
-                _tk = (_k + 0.5) * HP_SAMPLE_SEC             # 段中点: 5, 15, …, 355
-                _i = int(round(_tk * len(_w) / max(1.0, _sec)))
-                _idx.append(max(0, min(len(_w) - 1, _i)))
-        _samples = " / ".join("%d" % _w[_i] for _i in _idx) if _idx else '—'
+        _avg = _hp_score(d)
+        if d.get('score_method') == 'elapsed_weighted_v1':
+            start, stop, step = d['score_start_s'], d['score_end_s'], d['group_sec']
+            groups = d['group_means']
+            decay = round(d['decay'], 1)
+            change = ('下降' if decay > 0 else '增加' if decay < 0 else '变化')
+            score_lines = [
+                '成绩统计：第%g至%g秒，共%g秒' % (start, stop, stop - start),
+                '第%g至%g秒平均 %d 步/秒' % (start, start + step, round(groups[0])),
+                '第%g至%g秒平均 %d 步/秒' % (stop - step, stop, round(groups[-1])),
+                '性能%s %.1f%%' % (change, abs(decay)),
+            ]
+            _mn, _mc = round(d['min']), d['mad']
+            sample_line = '每%g秒平均成绩（%d组，步/秒）' % (step, len(groups))
+            sample_line += chr(10) + ' / '.join(str(round(x)) for x in groups)
+        else:
+            # 旧档缺少真实窗口时刻，不能把序号当秒数，也不能套用新评分。
+            _w = [int(x) for x in (d.get('windows') or []) if x > 0]
+            _f, _l, _mn = d.get('first'), d.get('last'), d.get('min')
+            _decay = float(d.get('decay') or 0.)
+            _mc = d.get('mad')
+            if _mc is None:
+                _mc = _mad_coef(_w)
+            score_lines = ['旧版统计（首末单次采样）',
+                           '首 %s → 末 %s 步/秒（%s %.0f%%）' % (
+                               '—' if _f is None else int(_f), '—' if _l is None else int(_l),
+                               '增加' if _decay < 0 else '降', abs(_decay))]
+            samples = []
+            if _w:
+                for k in range(max(1, int(_sec // HP_SAMPLE_SEC))):
+                    index = round((k + .5) * HP_SAMPLE_SEC * len(_w) / max(_sec, 1.))
+                    samples.append(str(_w[min(len(_w) - 1, index)]))
+            sample_line = '每%d秒采样成绩：' % HP_SAMPLE_SEC + (' / '.join(samples) or '—')
         # 频率行取平均，避免双峰样本的中位数只落在高频或低频的一端。
         _fm = int(d.get('freq_mean', 0) or 0)
         if _fm > 0:
@@ -716,14 +713,7 @@ class BenchMixin(object):
             _plines.append("电池功率：没采到（非安卓 / 系统未提供电流）")
         # ⚠️ **电压/电流那一行从面板撤掉了**(采集与落盘照旧: `volt_*` / `amp_*` 还在记录 JSON
         #    里, 只是不显示)。
-        # 能效跑分 = 平均步/秒 ÷ 平均功率(全程)。
-        # ⚠️ 取**全程平均**而不是首窗峰值: 压力测试关心的是**持续能效**, 首窗那几秒还没热起来,
-        #    拿它比会把所有机器都高估。
-        # ⚠️ 优先读记录里的 `ppw`(口径在 `_run_hp_test` 里算好存下的), 老记录没有才现算
-        #    —— 两处都算会在"存的"和"印的"之间留一个静默分叉。
-        # ⚠️⚠️ **面板上不能出现「瓦」字** —— 项目字体 `fonts/NotoSansSC-Medium.otf` 是**子集**,
-        #    `瓦`(U+74E6) **不在里面**, 渲染成豆腐块。⇒ 写法是「**每W跑分**」(W 是 ASCII)。
-        #    加新文案前先查字形表(`tests/font_check.py`)。
+        # 新记录使用同一次汇总的成绩，旧记录缺少每W跑分时保留兼容计算。
         _ppw = d.get('ppw')
         if _ppw is None and _pm and _avg:
             _ppw = int(round(_avg / float(_pm)))
@@ -746,69 +736,64 @@ class BenchMixin(object):
                 # ⚠️ 与历史详情、空态那句**用同一个说法**: 「连续高压测试 N 秒」, 全工程只此一种。
                 + "连续高压测试 %d 秒" % int(_sec) + _n
                 + "".join(x + _n for x in _o)
-                # ⚠️ 末尾更高时 `decay` 是**负数**, 直接印就成了"降 -2%"(读起来像降了负的)
-                #    ⇒ 按符号换词、数字取绝对值。
-                + "首 %s → 末 %s 步/秒（%s %.0f%%）" % (
-                    '—' if _f is None else int(_f), '—' if _l is None else int(_l),
-                    "增加" if _decay < 0 else "降", abs(_decay)) + _n
+                + _n.join(score_lines) + _n
                 + "最低 %s，平均 %s 步/秒" % (
                     '—' if _mn is None else int(_mn), '—' if _avg is None else _avg) + _n
                 + ("平均差系数 %.2f%%" % _mc if _mc is not None else "平均差系数 无数据")
                 # ⚠️ 这里**只留一个换行**(原来 `_n + _n` 那版是"成绩 / 频率 / 过程"三块版式
                 #    带过来的空行, 合并成一份之后就是多余的)。
                 + _n
-                # ⚠️ 标签跟着抽点间隔走(同一个常量, 别再手抄一个 10 进来)。
-                + "每%d秒连续采样成绩：" % int(HP_SAMPLE_SEC) + _samples + _n
-                # ⚠️⚠️ 标签跟着**口径**走: 跑分线程是**锁核**的 ⇒ 这条频率现在只统计**跑分核
-                #    那几个**; 没锁上(锁核失败/非安卓能读到 sysfs)才退回老口径「CPU 频率」
-                #    = 全体取最大。**别把这两个标签合并** —— 它们是两个不同的数。
+                + sample_line + _n
                 + ("跑分核频率：" if d.get('freq_pinned') else "CPU 频率：") + _freq + _n
                 + "电池温度：" + _battery + _pwr_txt)
 
-    def _hp_summary_text(self):
-        """结果弹窗的正文 —— 与历史「详情」**共用** `_hp_result_text`。
+    def _hp_record(self):
+        """现场结果和历史共用同一份统计，窗口及相对时间完整保留。"""
+        score = getattr(self, '_hp_score_data', None)
+        if not score:
+            return None
+        freq = self._hp_freq
+        battery = self._hp_battery
+        record = dict(score, time=time.strftime("%Y-%m-%d %H:%M"),
+                      version=_app_version(), device=self._device_info(),
+                      sec=int(SOC_SUSTAIN_WALL_SEC),
+                      windows=list(self._hp_fps), window_times=list(self._hp_window_times),
+                      speed_runs=list(self._hp_speed), freq_pinned=bool(self._hp_cpu_pin.get('actual')),
+                      freq_series=[int(x) for x in self._hp_freq_series],
+                      battery_series=list(self._hp_battery_series),
+                      battery_t=list(self._hp_battery_times),
+                      power_series=[None if x is None else round(float(x), 2)
+                                    for x in self._hp_power_series])
+        for key in ('mean', 'min', 'max', 'n', 'p50'):
+            record['freq_' + key] = int(freq.get(key, 0) or 0)
+        for key in ('mean', 'min', 'max', 'n'):
+            record['battery_' + key] = battery.get(key)
+        for key in ('power_mean', 'power_min', 'power_max', 'power_n', 'power_dt',
+                    'power_src', 'power_unit', 'power_stats', 'power_plugged',
+                    'volt_mean', 'volt_min', 'volt_max', 'amp_mean', 'amp_min', 'amp_max',
+                    'wh', 'ppw', 'thermal', 'zones'):
+            record[key] = battery.get(key)
+        return record
 
-        ⚠️ 现场这条路把运行时状态**按记录的字段名**组一个 dict 再传 —— 这样"刚跑完"与
-           "翻历史"就是同一条渲染路径, 不会再出现"同一个数两种说法"。
-        """
-        st = self._hp_stats()
-        if st is None:
-            return ""
-        _f, _l, _lo, _mid, _d = st
-        _fr = getattr(self, "_hp_freq", None) or {}
-        _bt = getattr(self, "_hp_battery", None) or {}
-        _opt = [x for x in (self._hp_cpu_pin_line(), self._hp_tid_prio_line()) if x]
-        return self._hp_result_text({
-            'head': self._device_info(),
-            'sec': SOC_SUSTAIN_WALL_SEC,
-            'first': _f, 'last': _l, 'min': _lo, 'decay': _d,
-            'windows': list(getattr(self, "_hp_fps", None) or []),
-            'freq_mean': int(_fr.get('mean', 0) or 0),
-            'freq_p50': int(_fr.get('p50', 0) or 0),
-            'freq_min': int(_fr.get('min', 0) or 0),
-            'freq_max': int(_fr.get('max', 0) or 0),
-            'freq_n': int(_fr.get('n', 0) or 0),
-            'battery_mean': _bt.get('mean'), 'battery_min': _bt.get('min'),
-            'battery_max': _bt.get('max'), 'battery_n': int(_bt.get('n', 0) or 0),
-            # ---- 功率那一族 -----------------------------------------------------
-            # ⚠️⚠️ **键名必须与记录 JSON 里的逐字一致** —— 渲染端 `_hp_result_text`
-            #    只认这些名字。这里漏搬任何一个, 真机上那一行就恒不显示(或恒印"没采到"),
-            #    而且**跑分本身是成功的**, 不报错。
-            'power_mean': _bt.get('power_mean'), 'power_min': _bt.get('power_min'),
-            'power_max': _bt.get('power_max'), 'power_n': int(_bt.get('power_n', 0) or 0),
-            'power_dt': _bt.get('power_dt'), 'power_src': _bt.get('power_src'),
-            'power_unit': _bt.get('power_unit'), 'power_stats': _bt.get('power_stats'),
-            'power_plugged': _bt.get('power_plugged'),
-            'volt_mean': _bt.get('volt_mean'), 'volt_min': _bt.get('volt_min'),
-            'volt_max': _bt.get('volt_max'),
-            'amp_mean': _bt.get('amp_mean'), 'amp_min': _bt.get('amp_min'),
-            'amp_max': _bt.get('amp_max'), 'wh': _bt.get('wh'),
-            'ppw': _bt.get('ppw'),
-            # ⚠️⚠️ **这两个键必须跟着搬**: 只把 `_hp_battery` 填好是没用的 —— 渲染端走的是
-            #    **这个 dict**, 漏搬的后果是那两行**恒印"读不到"**, 在读数成功的真机上也一样
-            #    ⇒ 功能等于没上线, 而且印出来的正是"设备不支持 Thermal HAL"这种**假结论**。
-            'thermal': _bt.get('thermal'), 'zones': _bt.get('zones'),
-        }, _opt)
+    def _hp_summary_text(self, record=None):
+        record = record or self._hp_record()
+        if not record:
+            return '有效时段采样不足，本次未计分。'
+        return self._hp_result_text(dict(record, head=record['device']),
+                                    (self._hp_cpu_pin_line(), self._hp_tid_prio_line()))
+
+    def _hp_body(self, content, text, size):
+        """小屏长文本可滚动，曲线和关闭按钮留在正文之外。"""
+        body = Label(text=text, font_size=sp(size), halign='left', valign='top',
+                     color=hex_rgb(COL_TEXT) + (1,), size_hint_y=None)
+        self._auto_h(body, dp(100), dp(6))
+        view = ScrollView(do_scroll_x=False, size_hint_y=None)
+        def resize(*_):
+            view.height = min(body.height, max(dp(100), self._veq()[1] * .92 - dp(176)))
+        body.bind(height=resize)
+        resize()
+        view.add_widget(body)
+        content.add_widget(view)
 
     def _hp_done(self):
         """高压测试结束: 弹结果弹窗。"""
@@ -821,119 +806,27 @@ class BenchMixin(object):
         self._status_message(
                         getattr(self, "_hp_saved_status", ""))
         self._hp_running = False
-        # ⚠️ **落一条历史**。存的东西要够"详细成绩 + CPU 平均频率"看 —— 逐窗曲线也存下
-        #    (详情弹窗要画它)。存不成也不能影响结果弹窗, 所以整段 try 包着。
-        try:
-            _st2 = self._hp_stats()
-            if _st2 is not None:
-                _f2, _l2, _lo2, _mid2, _d2 = _st2
-                _fr2 = getattr(self, "_hp_freq", None) or {}
-                _bt2 = getattr(self, "_hp_battery", None) or {}
-                _w2 = sorted(x for x in (getattr(self, "_hp_fps", None) or []) if x > 0)
-                self.hp_history.append({
-                    "time": time.strftime("%Y-%m-%d %H:%M"),
-                    # ⚠️ **跑分口径: 平均数**(原来是中位数)。显示一律走 `_hp_score()` ——
-                    #    新记录读这里, 旧记录拿 `windows` 现算。
-                    #    ⚠️ `median` **照旧存着**(老记录要能读、以后要复盘), 只是**不再显示**。
-                    #        **别顺手把它从记录里删掉。**
-                    "mean": (int(round(sum(_w2) / float(len(_w2)))) if _w2 else None),
-                    "median": int(_mid2),
-                    "spread": (round(100.0 * (_w2[-1] - _w2[0]) / _mid2, 1)
-                               if (_w2 and _mid2 > 0) else None),
-                    # ⚠️ **平均差系数**: 高压评分的新口径, 取代「波动」= 平均差 ÷ 均值。
-                    #    ⚠️ 旧字段 `spread` 与 `norm` **照旧存着**(老记录要能读、以后要复盘),
-                    #        只是**不再显示**。**别顺手把它们从记录里删掉。**
-                    "mad": (round(_mad_coef(_w2), 2) if _mad_coef(_w2) is not None else None),
-                    "first": int(_f2), "last": int(_l2), "min": int(_lo2),
-                    "decay": round(_d2, 1),
-                    "freq_mean": int(_fr2.get("mean", 0) or 0),
-                    "freq_p50": int(_fr2.get("p50", 0) or 0),
-                    "freq_min": int(_fr2.get("min", 0) or 0),
-                    "freq_max": int(_fr2.get("max", 0) or 0),
-                    "freq_n": int(_fr2.get("n", 0) or 0),
-                    "battery_mean": _bt2.get("mean"),
-                    "battery_min": _bt2.get("min"),
-                    "battery_max": _bt2.get("max"),
-                    "battery_n": int(_bt2.get("n", 0) or 0),
-                    # ---- 功率那一族 -------------------------------------------------
-                    # ⚠️ 与 `_hp_summary_text`(现场那条路)**必须成对** —— 只搬一半的后果是
-                    #    "现场对、翻历史错"(或反过来), 而且两边都不报错。
-                    "power_mean": _bt2.get("power_mean"),
-                    "power_min": _bt2.get("power_min"),
-                    "power_max": _bt2.get("power_max"),
-                    "power_n": int(_bt2.get("power_n", 0) or 0),
-                    "power_dt": _bt2.get("power_dt"),
-                    "power_src": _bt2.get("power_src"),
-                    "power_unit": _bt2.get("power_unit"),
-                    "power_stats": _bt2.get("power_stats"),
-                    "power_plugged": _bt2.get("power_plugged"),
-                    "volt_mean": _bt2.get("volt_mean"),
-                    "volt_min": _bt2.get("volt_min"),
-                    "volt_max": _bt2.get("volt_max"),
-                    "amp_mean": _bt2.get("amp_mean"),
-                    "amp_min": _bt2.get("amp_min"),
-                    "amp_max": _bt2.get("amp_max"),
-                    "wh": _bt2.get("wh"),
-                    "ppw": _bt2.get("ppw"),
-                    # ⚠️ 和现场那条路**必须成对**: 存了才能让"历史详情"印出当时的真实情况;
-                    #    不存的话翻历史永远显示"读不到"(假结论)。
-                    "thermal": _bt2.get("thermal"),
-                    "zones": _bt2.get("zones"),
-                    "sec": int(SOC_SUSTAIN_WALL_SEC),
-                    "version": _app_version(),
-                    "device": self._device_info(),
-                    "windows": [int(x) for x in self._hp_fps],
-                    # ⚠️ 频率曲线要的那条**按时间顺序**的序列(排序前的原序)。
-                    "freq_series": [int(x) for x in (getattr(self, "_hp_freq_series", None) or [])],
-                    "battery_series": [round(float(x), 1) for x in
-                                       (getattr(self, "_hp_battery_series", None) or [])],
-                    # ---- 曲线用的两条序列 -------------------------------------------
-                    # `power_series` 是**定长 5Hz 网格**, 时刻可以由 `power_dt` 推出来
-                    #   (t_i = i × dt), 所以不必另存时刻表; `None` = 那一格没读到。
-                    # `battery_t` 则是**非等距**的(广播限流会让某些秒整点读失败),
-                    #   所以温度那条必须连**时刻**一起存, 否则双轴图的横轴会对不上。
-                    "power_series": [None if x is None else round(float(x), 2) for x in
-                                     (getattr(self, "_hp_power_series", None) or [])],
-                    "battery_t": [round(float(x), 1) for x in
-                                  (getattr(self, "_hp_battery_times", None) or [])],
-                    # ⚠️ 这条频率是"**只算了跑分核**"还是"全体取最大" ⇒ 面板换标签用。
-                    "freq_pinned": bool((getattr(self, "_hp_cpu_pin", None) or {}).get("actual")),
-                    # ⚠️ **归一化步/秒 + 逐窗探针**: 高压的绝对值同样会被"渲染抢内存"污染,
-                    #    所以它也得能归一化 —— **跨设置/跨设备比高压成绩只能用这个数**。
-                    #    `speed_runs` 逐窗存下来, 是为了事后判断"衰减是机器掉了还是测量抖了"。
-                    #    ⚠️ **旧记录没有这两个字段** ⇒ 面板印「无数据」, 绝不回填。
-                    "norm": int(getattr(self, "_hp_norm", 0) or 0),
-                    "speed_runs": list(getattr(self, "_hp_speed", None) or []),
-                })
-                if len(self.hp_history) > 100:
-                    self.hp_history.pop(0)
-                self._save_hp_history()
-        except Exception:
-            pass
-        try:
-            _txt = self._hp_summary_text()
-        except Exception:
-            _txt = ""
+        record = self._hp_record()
+        if record:
+            self.hp_history.append(record)
+            self.hp_history = self.hp_history[-100:]
+            self._save_hp_history()
+        _txt = self._hp_summary_text(record)
         content = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
         # ⚠️ 标题改成 `高压测试 v0.x.x`, 正文那行不再带版本。
         title_lbl = self._fit_line(Label(text=_soc_result_title(), bold=True, halign="center",
                                          color=hex_rgb(COL_TEXT) + (1,),
                                          size_hint_y=None, height=dp(28)), 20)
         content.add_widget(title_lbl)
-        body = Label(text=_txt or "没有采到数据", font_size="15sp", halign="left",
-                     valign="top", color=hex_rgb(COL_TEXT) + (1,), size_hint_y=None)
-        self._auto_h(body, dp(160), dp(6))
-        content.add_widget(body)
+        self._hp_body(content, _txt, 15)
         # ⚠️ **没有「保存日志」按钮**(「删掉高压测试的写入文件功能」)。
         #    历史记录照旧落盘(JSON), 只是不再导出 txt。
-        # ⚠️ 数据取**内存里这一轮**的 `self._hp_fps`(与下面那串采样同源)。
         _btnrow = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6),
                             orientation="horizontal")
-        _cw = [x for x in (getattr(self, "_hp_fps", None) or []) if x > 0]
-        if len(_cw) >= 2:
+        if record and len(record['group_means']) >= 2:
             curve_btn = Button(text="成绩曲线", font_size="14sp", bold=True,
                                background_normal="", background_color=hex_rgb(COL_BTN) + (1,))
-            curve_btn.bind(on_release=lambda *_: self._show_hp_curve(_cw))
+            curve_btn.bind(on_release=lambda *_: self._show_score_curve(record))
             _btnrow.add_widget(curve_btn)
         # ⚠️ 数据取**内存里这一轮**的频率序列(`_hp_freq_series`, 是排序前的原序)。
         #    ⚠️ 位置就是**加进 BoxLayout 的先后**(横向 BoxLayout 按 add 顺序从左到右)
@@ -4823,16 +4716,22 @@ class BenchMixin(object):
         popup.open()
         self._popup_fit_content(popup, content)
 
+    def _show_score_curve(self, record):
+        """结果和历史都只绘制分组均值；原始窗口仅用于留档。"""
+        return self._show_hp_curve(record['group_means'],
+                                   score_range=(record['score_start_s'], record['score_end_s']),
+                                   group_sec=record['group_sec'])
+
     def _show_hp_curve(self, windows, sec=None, title=None, unit='步/秒', unit_name='窗口',
                        value_decimals=0, flat_min_range=None,
                        windows2=None, times2=None, dt=None, unit2='',
                        value_decimals2=1, flat_min_range2=None, axis_unit='',
                        save_log=False, log_extra=None,
-                       variants=None, cur_key=None):
+                       variants=None, cur_key=None, score_range=None, group_sec=None):
         """CPU 高压的**一条曲线**(结果弹窗 / 历史详情上的按钮)。
 
         ⚠️⚠️ **三个调用点共用这一个**:
-             · 成绩曲线 —— 逐秒的**步/秒**(数据 = `windows`);
+             · 成绩曲线 —— 有效区间内每组的平均步速；
              · 频率曲线 —— 的 **MHz**(数据 = `freq_series`);
              · 功率曲线 —— 的**电池功率(W)**(数据 = `power_series`, 5Hz 定长网格, 含 `None`
                = 那一格没读到; 时刻由 `dt` 推出来)。温度**不进图**(只在面板文字里), 所以
@@ -4861,6 +4760,7 @@ class BenchMixin(object):
                                           size_hint_y=None, height=dp(26)), 19)
         content.add_widget(_title_lbl)
         curve = SpeedCurve(_w, value_decimals=value_decimals, flat_min_range=flat_min_range,
+                           score_range=score_range,
                            vals2=windows2, times2=times2, dt=dt, unit2=unit2,
                            value_decimals2=value_decimals2, flat_min_range2=flat_min_range2,
                            unit=axis_unit,
@@ -4869,7 +4769,12 @@ class BenchMixin(object):
         # ⚠️⚠️ 那一行「逐秒步/秒 首 x 末 x 中位 x 最低 x 最高 x」**整个删掉了** ——
         #    那几个数在**详情面板**里照旧有(首/末/最低/平均, 逐轮分数也在), 所以删它不丢信息。
         #    (「（横线 = 纵轴刻度）」那个括号也一起删了。)
-        if curve._dual:
+        if score_range:
+            _n2 = self._fit_line(Label(
+                text='每%g秒平均值，共%d组（步/秒）' % (group_sec, len(_w)),
+                halign='center', valign='middle', color=hex_rgb(COL_SUB) + (1,),
+                size_hint_y=None, height=dp(22)), 13)
+        elif curve._dual:
             # 双轴必须**说清哪条是哪条**。颜色串从画线用的**同一批常量**拼 ——
             # 哪天调色板改了, 图例不会说谎。
             _n2 = Label(text=('[color=%s]%s（左轴）[/color]　[color=%s]%s（右轴）[/color]'
@@ -5008,47 +4913,21 @@ class BenchMixin(object):
         #       记录里没存 ⇒ **不印假值**。
         #    ⚠️ 头一行只有 **设备 + 时间**; 记录里的 `version` 字段**照旧存着**(数据不动),
         #       只是不上屏 —— 哪天想印回来不用改存档格式。
-        _txt = self._hp_result_text({
-            'head': str(r.get('device', '?')).strip() + chr(10) + str(r.get('time', '--')),
-            'sec': r.get('sec', 0),
-            'first': r.get('first'), 'last': r.get('last'),
-            'min': r.get('min'), 'decay': r.get('decay', 0.0),
-            'windows': list(r.get('windows') or []),
-            'freq_mean': r.get('freq_mean', 0), 'freq_p50': r.get('freq_p50', 0),
-            'freq_min': r.get('freq_min', 0), 'freq_max': r.get('freq_max', 0),
-            'freq_n': r.get('freq_n', 0),
-            'thermal': r.get('thermal'), 'zones': r.get('zones'),
-            'battery_mean': r.get('battery_mean'), 'battery_min': r.get('battery_min'),
-            'battery_max': r.get('battery_max'), 'battery_n': r.get('battery_n', 0),
-            # ---- 功率那一族 --------------------------------------------------------
-            # ⚠️⚠️ **只在记录里真有这些键时才搬** —— 渲染端 `_hp_result_text` 的判据是
-            #    「键在不在」, 不是「值是不是 None」。老记录根本没有 `power_*`, 若这里一律搬成
-            #    None, 翻历史就会把"当时没采集"印成"这台采不到"(假结论)。
-            #    ⇒ 展开时过滤掉记录里没有的键。
-            **{_k: r[_k] for _k in (
-                'power_mean', 'power_min', 'power_max', 'power_n', 'power_dt',
-                'power_src', 'power_unit', 'power_stats', 'power_plugged',
-                'volt_mean', 'volt_min', 'volt_max',
-                'amp_mean', 'amp_min', 'amp_max', 'wh', 'ppw') if _k in r},
-        })
+        head = str(r.get('device', '?')).strip() + chr(10) + str(r.get('time', '--'))
+        _txt = self._hp_result_text(dict(r, head=head))
         content = BoxLayout(orientation='vertical', padding=dp(16), spacing=dp(8))
         title_lbl = self._fit_line(Label(text='高压测试详情', bold=True,
                                          halign='center', color=hex_rgb(COL_BALL) + (1,),
                                          size_hint_y=None, height=dp(28)), 19)
         content.add_widget(title_lbl)
-        body = Label(text=_txt, font_size='14sp', halign='left', valign='top',
-                     color=hex_rgb(COL_TEXT) + (1,), size_hint_y=None)
-        self._auto_h(body, dp(220), dp(6))
-        content.add_widget(body)
-        # ⚠️ 数据用**记录里那份** `windows`(逐秒一个)。不够 2 个点就**不建**按钮
-        #    (`_show_hp_curve` 自己也会拒)。
+        self._hp_body(content, _txt, 14)
+        # 旧档没有时间边界和分组均值，不用原始点冒充新曲线。
         _btnrow = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6),
                             orientation='horizontal')
-        _cw = [x for x in (r.get('windows') or []) if x > 0]
-        if len(_cw) >= 2:
+        if len(r.get('group_means') or []) >= 2:
             curve_btn = Button(text='成绩曲线', font_size='14sp', bold=True,
                                background_normal='', background_color=hex_rgb(COL_BTN) + (1,))
-            curve_btn.bind(on_release=lambda *_: self._show_hp_curve(_cw))
+            curve_btn.bind(on_release=lambda *_: self._show_score_curve(r))
             _btnrow.add_widget(curve_btn)
         # ⚠️ 「**频率曲线**」夹在成绩曲线与关闭之间。
         #    数据用**记录里那份** `freq_series`(老记录没这个字段 ⇒ 自然不建按钮, 不印假图)。
