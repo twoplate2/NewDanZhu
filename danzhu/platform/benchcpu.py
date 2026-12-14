@@ -836,7 +836,9 @@ def _battery_snapshot():
         _mv = int(_st.getIntExtra(_BatteryManager.EXTRA_VOLTAGE, 0))
         if not (2000 <= _mv <= 6000):
             _mv = None                       # 未实现时给 0 ⇒ 当"没有", 不编数
-        _pl = int(_st.getIntExtra(_BatteryManager.EXTRA_PLUGGED, 0))
+        _pl = int(_st.getIntExtra(_BatteryManager.EXTRA_PLUGGED, _INT_MIN))
+        if _pl == _INT_MIN:
+            _pl = None
         return {"temp": _temp, "mv": _mv, "plugged": _pl}
     except Exception:
         return None
@@ -1600,7 +1602,7 @@ def _battery_sampler_start(win, interval_sec=1.0, power_hz=5.0):
         _np = None
         _nt = None
         _mv_last = None
-        _pl_last = 0
+        _pl_last = None
         while not _stop[0]:
             _now = time.time()
             try:
@@ -1628,7 +1630,7 @@ def _battery_sampler_start(win, interval_sec=1.0, power_hz=5.0):
                         _values_t.append(round(_nt - _start, 1))
                     if _sn.get("mv") is not None:
                         _mv_last = _sn["mv"]
-                    _pl_last = int(_sn.get("plugged") or 0)
+                _pl_last = _sn.get("plugged") if _sn is not None else None
                 _nt += _step
                 if _nt <= _now:
                     _nt = _start + (int((_now - _start) // _step) + 1) * _step

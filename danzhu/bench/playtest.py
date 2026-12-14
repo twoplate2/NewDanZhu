@@ -86,11 +86,12 @@ class PlaytestRecord:
             self.minimum_low = min(self.minimum_low if self.minimum_low is not None else low, low)
         return fps,low
 
-    def snapshot_live(self):
+    def snapshot_live(self, at=None):
         """主线程只复制新增帧和小窗口；后台不读写仍在采集的容器。"""
         work=PlaytestRecord.__new__(PlaytestRecord)
         work.started=0.
-        at=self.clock()-self.started
+        if at is None:
+            at=self.clock()-self.started
         work.clock=lambda:at
         work._full_count=len(self.frames)//4
         work._commit_cursor=work._full_count
@@ -127,7 +128,7 @@ class PlaytestRecord:
                 fps=1000*k/math.fsum(sorted(values)[-k:]),worst_ms=max(values)))
         self._low01_pending=[];self._low01_end+=10
 
-    def compute_live(self, yielding=False):
+    def compute_live(self, yielding=False, final=False):
         # 只在发射间隔/结束时做统计；按历史0.5秒窗口补算，不能因少刷新而漏掉最低值。
         now=self.clock()-self.started
         n=len(self.frames)//4
@@ -148,7 +149,9 @@ class PlaytestRecord:
             self._next_stats_at+=.5
             if yielding:time.sleep(0)
         while self._low01_end<=now:self._finish_low01_group()
-        fps,low=self._window_values(now,track=False)
+        # 平时只按固定半秒网格追踪最低值，避免受面板刷新频率影响。
+        # 停止时额外纳入以停止时刻为终点的完整 1 秒和 10 秒窗口。
+        fps,low=self._window_values(now,track=final)
         n = self._full_count
         k = max(1,n//100)
         average_low = 1000*k/math.fsum(self.tail[-k:]) if n and k<=len(self.tail) else None
@@ -181,7 +184,9 @@ class PlaytestRecord:
         if not self.active:
             return
         self.duration_s = self.clock()-self.started
-        self.update_live()
+        snapshot = self.snapshot_live(at=self.duration_s)
+        snapshot.compute_live(final=True)
+        self.apply_live(snapshot)
         self.active = False
         self.reason = reason
 

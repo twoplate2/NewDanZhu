@@ -48,7 +48,6 @@ from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
-from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
 from kivy.utils import platform
@@ -73,7 +72,7 @@ from .widgets import (FpsCurve, RotPopup, SpeedCurve, STAGE_ORDER, _app_version,
 #     不是原地改 —— from-import 拿到的是导入那一刻的 `()` / `None`, 之后永不更新,
 #     下面「字号预热表 N 项」会**恒印 0**(而真值是 48+4=52), 正是本工程反复防的自证失效。
 #     `_PREBAKE_DONE` 是下标原地改的 list, from-import 没有这个问题。
-from ..bench.sustained import score_windows
+from ..bench.sustained import power_stats, score_windows
 from . import winfx
 from .winfx import _PREBAKE_DONE
 
@@ -507,9 +506,9 @@ class BenchMixin(object):
         _pw_all = list(_pwr["w"])
         _i0 = next((i for i, x in enumerate(_pw_all) if x is not None), 0)
         _sk = _i0 + int(round(HP_PWR_SKIP_SEC / max(1e-6, _pwr["dt"])))
-        self._hp_pwr_skipped = _sk       # 导出的 txt 要写明剔了多少(玩家要看得见)
         self._hp_power_series = _pw_all[_sk:]                # 含 None, 定长 5Hz 网格
-        self._hp_power_times = list(_pwr["t"])[_sk:]         # 与之一一对应(秒, 相对窗口起点)
+        # 采样器的零点是频率窗口起点，导出时换回相对测试开始的时间。
+        self._hp_power_times = [round(t + HP_FREQ_TRIM_SEC, 3) for t in _pwr["t"][_sk:]]
         self._hp_battery_times = list(_pwr["bat_t"])   # 与 `_hp_battery_series` 一一对应
         self._hp_power_meta = {"src": _pwr["src"], "unit": _pwr["unit"],
                                "dt": _pwr["dt"], "stats": _pwr["stats"]}
@@ -517,12 +516,6 @@ class BenchMixin(object):
         #    而这两条**没有落盘**(落盘的 `power_series` 已经是换算成 W 且 round 到 2 位)。
         self._hp_power_raw = list(_pwr["raw"])[_sk:]
         self._hp_power_mv = list(_pwr["mv"])[_sk:]
-        # ⚠️ 面板那三个数**跟着当前粒度走** —— 否则会出现"曲线最高 3.81、面板写着 7.60"的
-        #    自相矛盾。⚠️ 但 `wh` **不跟着**(见它自己那行的注释): 能量守恒要的是"均值 × 时长"。
-        _gk = POWER_GRAIN_K.get(self.game.power_grain, 1)
-        _gseq = (_med5(self._hp_power_series, _gk) if _gk > 1 else self._hp_power_series)
-        _pwr_ok = [x for x in _gseq if x is not None]
-        _raw_ok = [x for x in self._hp_power_series if x is not None]
         _mv_ok = [x for x in _pwr["mv"] if x is not None]
         _i_ok = [abs(float(x)) * (0.001 if _pwr["unit"] == "ma" else 1e-6)
                  for x in _pwr["raw"] if x]
@@ -550,18 +543,14 @@ class BenchMixin(object):
             # ⚠️ 功率序列里有 None(那一格没读到) ⇒ 统计一律**先过滤 None**;
             #    一个有效值都没有时全部是 None —— 渲染端据此**整行不印**,
             #    而不是印成"没采到"(那是另一件事)。
-            "power_mean": (round(sum(_pwr_ok) / len(_pwr_ok), 2) if _pwr_ok else None),
-            "power_min": (min(_pwr_ok) if _pwr_ok else None),
-            "power_max": (max(_pwr_ok) if _pwr_ok else None),
-            "power_n": len(_pwr_ok),
+            **power_stats(self._hp_power_series, _pwr["plugged"], _avg_sp,
+                          duration_s=len(_pwr["w"]) * _pwr["dt"]),
+            "power_skipped": _sk,
+            "power_start_s": self._hp_power_times[0] if self._hp_power_times else None,
             "power_dt": _pwr["dt"],
             "power_src": _pwr["src"],
             "power_unit": _pwr["unit"],
             "power_stats": _pwr["stats"],
-            # 测试期间**多数格**在充电 ⇒ 上面那些功率读数是"充入"而不是"耗电",
-            # 面板要据此加一句说明(否则"满载 6 分钟才 2 瓦"会被读成省电)。
-            "power_plugged": (sum(1 for x in _pwr["plugged"] if x)
-                              > len(_pwr["plugged"]) * 0.5),
             # 电压来自 sticky 广播(mV), 电流原始值按 `power_unit` 折算成安培。
             "volt_mean": (round(sum(_mv_ok) / len(_mv_ok) / 1000.0, 2) if _mv_ok else None),
             "volt_min": (round(min(_mv_ok) / 1000.0, 2) if _mv_ok else None),
@@ -569,18 +558,6 @@ class BenchMixin(object):
             "amp_mean": (round(sum(_i_ok) / len(_i_ok), 2) if _i_ok else None),
             "amp_min": (round(min(_i_ok), 2) if _i_ok else None),
             "amp_max": (round(max(_i_ok), 2) if _i_ok else None),
-            # 总耗电 = Σ(P × dt) —— 功率是 5Hz **定长网格**, 所以 dt 就是格宽,
-            # 缺失格(None)已经在 `_pwr_ok` 里滤掉, 不会把缺口算成 0 瓦。
-            # ⚠️ `wh` **始终用原始序列 + 按有效格外推**: ① 能量守恒要的是"**均值** × 时长",
-            #    换粒度会让它偏(中位数不是均值); ② 顺带补上原来的**缺格偏差** ——
-            #    旧式 `sum(有效格) × dt` 等价于"把缺格记成 0 瓦", 实测一台机器缺 40/1775
-            #    ⇒ wh 偏低 **2.25%**, 比整根尖峰的影响(0.15%)大 **6.6 倍**。
-            "wh": (round((sum(_raw_ok) / len(_raw_ok))
-                         * (len(_pwr["w"]) * _pwr["dt"]) / 3600.0, 3)
-                   if _raw_ok else None),
-            # 每W跑分与成绩面板共用有效区间的步速，功耗仍按原传感器策略采集。
-            "ppw": (int(round(_avg_sp / (sum(_pwr_ok) / float(len(_pwr_ok)))))
-                    if (_avg_sp and _pwr_ok) else None),
             # 热限制等级(Android 10+; 不需要权限)。⚠️ 它是**收尾时刻的一个快照**, 不是全程
             #    曲线; 不支持的设备恒为 0, 和"真没热限制"分不出来 ⇒ 只作参考, 不能单独当结论。
             "thermal": _thermal_status(),
@@ -701,10 +678,10 @@ class BenchMixin(object):
             _pt = ("电池功率：平均 %.2fW（%.2f到%.2f）"
                    % (float(_pm), float(d.get('power_min', _pm)),
                       float(d.get('power_max', _pm))))
-            # ⚠️ 测试期间插着电 ⇒ 采到的是**充入**功率, 不是耗电。必须说清, 否则
-            #    "满载跑 6 分钟才 2 瓦"会被读成这台设备很省电 —— 那是反的。
             if d.get('power_plugged'):
-                _pt += "　⚠ 测试期间在充电，这是充入功率"
+                _pt += "\n测试期间接入过电源，不计算每W跑分"
+            elif d.get('power_status_known') is False:
+                _pt += "\n无法确认供电状态，不计算每W跑分"
             _plines.append(_pt)
         elif d.get('power_src') == 'zero':
             # 与"读不到"**必须分开说**: 这条 API 在、只是恒返回 0 ⇒ 这台大概率没有 fuel gauge。
@@ -713,11 +690,9 @@ class BenchMixin(object):
             _plines.append("电池功率：没采到（非安卓 / 系统未提供电流）")
         # ⚠️ **电压/电流那一行从面板撤掉了**(采集与落盘照旧: `volt_*` / `amp_*` 还在记录 JSON
         #    里, 只是不显示)。
-        # 新记录使用同一次汇总的成绩，旧记录缺少每W跑分时保留兼容计算。
+        # 旧记录即使存了插电时的分数也不展示。空值不能用面板上的舍入值反推。
         _ppw = d.get('ppw')
-        if _ppw is None and _pm and _avg:
-            _ppw = int(round(_avg / float(_pm)))
-        if _ppw is not None:
+        if _ppw is not None and not d.get('power_plugged') and d.get('power_status_known', True):
             # ⚠️ 标签里的「W」已经说明了单位 ⇒ 数值后面**不再重复写「·W」**。
             _plines.append("每W跑分：%d 步/秒" % int(_ppw))
         # ⚠️ 「总耗电」与「电流刷新」两行**从面板撤掉**(采集与落盘照旧: `wh` / `power_stats`
@@ -769,7 +744,8 @@ class BenchMixin(object):
         for key in ('mean', 'min', 'max', 'n'):
             record['battery_' + key] = battery.get(key)
         for key in ('power_mean', 'power_min', 'power_max', 'power_n', 'power_dt',
-                    'power_src', 'power_unit', 'power_stats', 'power_plugged',
+                    'power_src', 'power_unit', 'power_stats', 'power_plugged', 'power_status_known',
+                    'power_start_s', 'power_skipped',
                     'volt_mean', 'volt_min', 'volt_max', 'amp_mean', 'amp_min', 'amp_max',
                     'wh', 'ppw', 'thermal', 'zones'):
             record[key] = battery.get(key)
@@ -2825,11 +2801,11 @@ class BenchMixin(object):
                 #    —— 样本之间的 sleep 段已被 `_FREQ_GATE` 滤掉。
                 _pfm = int((_pf or {}).get("mean", 0) or 0) or int((_pf or {}).get("p50", 0) or 0)
                 if _pf and _pfm:
-                    _lines.append("# 物理跑分(中位 %d 步/秒) · **跑分那段的 CPU 平均频率**: %dMHz "
+                    _lines.append("# 物理跑分(平均 %d 步/秒) · **跑分那段的 CPU 平均频率**: %dMHz "
                                   "(最低 %d / 最高 %d, %d 个采样; 采样间隙已剔除)"
                                   % (_pm, _pfm, _pf["min"], _pf["max"], _pf["n"]))
                 else:
-                    _lines.append("# 物理跑分(中位 %d 步/秒) · 跑分那段的 CPU 平均频率: **没采到**"
+                    _lines.append("# 物理跑分(平均 %d 步/秒) · 跑分那段的 CPU 平均频率: **没采到**"
                                   "(非安卓 / 读不到 sysfs)" % _pm)
             # ⚠️⚠️ **逐轮步/秒 + 逐核频率 + 亲和性**。这三行是为这个问题加的: 同一台机器只改
             #    "帧率上限", 跑分 12617/19316/21340(**差 69%**), 而"最大 CPU 频率"只差 **9%**。
@@ -2859,7 +2835,7 @@ class BenchMixin(object):
                 # ⚠️ 印的是**平均差系数 = 平均差 ÷ 均值**(见 `_mad_coef`), 不是旧口径
                 #    「波动 = (max-min)/中位」—— 后者只看两个极端点, 一个离群值就能把它带飞。
                 _mc = _mad_coef(_pr)
-                _lines.append("# 物理跑分**逐轮**步/秒: %s  (共 %d 轮, 中位 %d, 平均差系数 %s)"
+                _lines.append("# 物理跑分**逐轮**步/秒: %s  (共 %d 轮, 平均 %d, 平均差系数 %s)"
                               % (" · ".join("%.0f" % x for x in _pr), len(_pr), _pm,
                                  ("%.2f%%" % _mc) if _mc is not None else "无数据"))
             _pc = getattr(self, "_phys_cores", None) or {}
@@ -3822,9 +3798,11 @@ class BenchMixin(object):
         _L.append("# ⚠️ 开头已整段剔除 = **读不到的空段**(CPU 刚冲满载时 Binder 被抢占)"
                   " + 其后再延 %s 秒(CPU 从 idle 冲到满载的过渡期), 都不是稳态。"
                   % HP_PWR_SKIP_SEC)
-        _L.append("#    实际剔掉 %s 格(t 列起点 %.1f 秒) —— 下面 t 是**相对测试起点**的秒数"
-                  % (getattr(self, "_hp_pwr_skipped", "?"),
-                     (_pt[0] if _pt else 0.0)))
+        if _pt:
+            _L.append("# 开头跳过 %s 格，t 列相对测试起点，首个时间为 %.1f 秒"
+                      % (_g("power_skipped"), _pt[0]))
+        else:
+            _L.append("# 历史记录未保存采样起始时间")
         _L.append("# 电流源: %s   单位: %s   (BatteryManager.getIntProperty)"
                   % (_m.get("src"), _m.get("unit")))
         _L.append("# 电压源: ACTION_BATTERY_CHANGED / EXTRA_VOLTAGE   单位: mV"
@@ -4043,7 +4021,7 @@ class BenchMixin(object):
                   "# ⚠️ 是「**能保存的所有**」不是「历史全部」—— 老记录会被「清空历史」删掉。",
                   "# 这一段的字段与上面的逐帧表无关 —— 它是**历次跑分**的汇总。",
                   "# 序号,时间,版本,机型,平均帧,中位帧,1%Low,10%Low,p99,p90,"
-                  "物理中位步每秒,平均差系数,归一化,飞行ms,富余倍数,电池起,电池止,"
+                  "物理平均步每秒,平均差系数,归一化,飞行ms,富余倍数,电池起,电池止,"
                   "屏幕Hz,Kivy上限,vsync"]
         _rev = list(reversed(_h[-100:]))
 
@@ -4438,7 +4416,8 @@ class BenchMixin(object):
         那块就是本函数的输出, 而它原来**只读 `self._bench_diag`** ⇒ 历史记录里没存就印不出来。
         ⚠️ 不传就读 `self._bench_diag`(现场那条路**一个字不用改**)。
         """
-        d = d if d else (getattr(self, "_bench_diag", None) or {})
+        if d is None:
+            d = getattr(self, "_bench_diag", None)
         if not d:
             return ''
         try:
@@ -4811,7 +4790,7 @@ class BenchMixin(object):
                 _vb = Button(text=_k, font_size="16sp", bold=True, background_normal="",
                              background_color=hex_rgb(
                                  COL_BTN if _k == cur_key else COL_BTN_OFF) + (1,))
-                _vb.bind(on_release=lambda *_a, _kk=_k: self._reopen_curve(_kk, variants, _kw))
+                _vb.bind(on_release=lambda *_a, _kk=_k: self._reopen_curve(popup, _kk, _kw))
                 _vrow.add_widget(_vb)
             content.add_widget(_vrow)
         close_btn = Button(text='返回', font_size='16sp', bold=True, background_normal='',
@@ -4828,7 +4807,7 @@ class BenchMixin(object):
             content.add_widget(_srow)
             # ⚠️ 数据**在闭包里捕获**, 不能等点击时再读 `self._hp_*` —— 那时可能已经被
             #    下一局覆盖, 而翻历史那条路的数据根本不在 `self` 里。
-            _logp = list(_w)
+            _logp = list(variants['每帧'][0] if variants and '每帧' in variants else _w)
             _loge = dict(log_extra or {})
             _save_btn.bind(on_release=lambda *_: self._on_save_power_click(
                 _save_btn, _logp, _loge))
@@ -4840,52 +4819,17 @@ class BenchMixin(object):
         popup.open()
         self._popup_fit_content(popup, content)
 
-    def _reopen_curve(self, key, variants, kw):
-        """切曲线粒度: 关掉当前弹窗, 用 `key` 那套数据重开一个。
-
-        ⚠️ **参数在闭包里整个捕获**(`kw`), 不能等点击时再去读 `self._hp_*` —— 那时可能
-           已经被下一局覆盖, 而翻历史那条路的数据根本不在 `self` 里。
-        """
-        for _w in list(Window.children):
-            if isinstance(_w, Popup):
-                try:
-                    _w.dismiss()
-                except Exception:
-                    pass
-        try:
-            _w2 = variants[key][0]
-        except Exception:
+    def _reopen_curve(self, popup, key, kw):
+        """仅替换当前功耗曲线，保留父弹窗和测量结果。"""
+        if not popup._is_open or key not in kw['variants']:
             return
-        # ⚠️ 粒度**是保存的**, 而且要**当场**生效 —— 写进状态 + 存盘 +
-        #    **立刻重算面板那三个数**, 否则要等下一次跑完测试才看到新口径。
+        popup.dismiss(animation=False)
         self.game.power_grain = key
         try:
             self.game._save_config()
         except Exception:
             pass
-        self._recalc_power_stats()
-        self._show_hp_curve(_w2, cur_key=key, **kw)
-
-    def _recalc_power_stats(self):
-        """按**当前粒度**重算面板那三个数(`_hp_battery` 的 power_*)。
-
-        ⚠️ 只动**现场**那一份(`_hp_battery`) —— 历史记录是只读的, 翻历史切粒度只影响曲线,
-           面板(历史详情)仍按记录里的原始值显示。
-        ⚠️ `power_n` 也跟着变(平滑后点数少了) —— 它现在表示"这一档有多少个点", 与曲线一致。
-        """
-        _s = list(getattr(self, "_hp_power_series", None) or [])
-        _b = getattr(self, "_hp_battery", None)
-        if not _s or not isinstance(_b, dict):
-            return
-        _gk = POWER_GRAIN_K.get(self.game.power_grain, 1)
-        _g = (_med5(_s, _gk) if _gk > 1 else _s)
-        _o = [x for x in _g if x is not None]
-        if not _o:
-            return
-        _b["power_mean"] = round(sum(_o) / len(_o), 2)
-        _b["power_min"] = min(_o)
-        _b["power_max"] = max(_o)
-        _b["power_n"] = len(_o)
+        self._show_hp_curve(kw['variants'][key][0], cur_key=key, **kw)
 
     def _on_save_power_click(self, btn, pw=None, extra=None):
         """点「保存记录」: 落盘, 并把结果**当场写在按钮上**(绝不静默失败)。
@@ -4951,6 +4895,8 @@ class BenchMixin(object):
             _v2 = {"每帧": (list(_pw2), "采样"),
                    "每5秒": (_med5(_pw2, POWER_GRAIN_K["每5秒"]), "5秒段")}
             _ck2 = self.game.power_grain
+            start = r.get('power_start_s')
+            times = [round(start + i * _dt2, 3) for i in range(len(_pw2))] if start is not None else []
             power_btn.bind(on_release=lambda *_: self._show_hp_curve(
                 _v2[_ck2][0], dt=_dt2, title='高压测试功耗曲线',
                 unit='W', unit_name='采样', value_decimals=2, flat_min_range=1.0,
@@ -4958,7 +4904,7 @@ class BenchMixin(object):
                 # ⚠️ 老记录里**没有**原始电流/电压序列, 所以这三项**显式传空** ——
                 #    让 txt 里那几列印 nan, 而不是退回 `self._hp_*`(上一局的残值)。
                 #    游程那两行只用 W 序列, 照样算得出来。
-                log_extra={"pt": [], "raw": [], "mv": [],
+                log_extra={"pt": times, "raw": [], "mv": [],
                            "meta": {"dt": r.get('power_dt') or 0.2,
                                     "src": r.get('power_src'), "unit": r.get('power_unit'),
                                     "stats": r.get('power_stats')},
@@ -5000,7 +4946,7 @@ class BenchMixin(object):
         #    —— 它原来**只在跑完那一刻的面板上**(现场是**独立的一个灰标签**), 而记录里没存
         #    ⇒ 详情弹窗就缺了。现在记录里存了 `diag`, 这里**照现场同样的样式**再加一个灰标签。
         #    ⚠️ 老记录没有 `diag` ⇒ 这段是空串 ⇒ **那个标签整个不 add**(不印空壳, 不留空白)。
-        _diag_txt = self._bench_low_summary_text(r.get('diag'))
+        _diag_txt = self._bench_low_summary_text(r.get('diag') or {})
         if _diag_txt:
             diag_lbl = Label(text=_diag_txt, font_size='14sp', halign='left', valign='top',
                              color=hex_rgb(COL_SUB) + (1,), size_hint_y=None, height=dp(110))

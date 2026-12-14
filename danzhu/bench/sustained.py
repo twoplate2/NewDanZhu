@@ -3,6 +3,21 @@
 import math
 
 
+def power_stats(watts, plugged, mean_speed, *, duration_s=None):
+    """对预热后的原始功率格统计。曲线平滑不参与计分，接入电源时不能据此评估耗电。"""
+    values = [v for v in watts if v is not None and math.isfinite(v) and v >= 0]
+    mean = math.fsum(values) / len(values) if values else None
+    connected = any(plugged)
+    known = bool(plugged) and all(v is not None for v in plugged)
+    score = None
+    if known and not connected and mean and mean_speed and math.isfinite(mean_speed) and mean_speed > 0:
+        score = round(mean_speed / mean)
+    return dict(power_mean=round(mean, 2) if mean is not None else None,
+                wh=round(mean * duration_s / 3600., 3) if mean is not None and duration_s else None,
+                power_min=min(values, default=None), power_max=max(values, default=None),
+                power_n=len(values), power_plugged=connected, power_status_known=known, ppw=score)
+
+
 def score_windows(rates, spans, *, duration, trim, group_sec, probes=()):
     """窗口内视为匀速，跨界只计重叠秒数。探针、调度间隙不补值。"""
     begin, end = trim, duration - trim

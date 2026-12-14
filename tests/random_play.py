@@ -41,6 +41,34 @@ class PlaytestTests(unittest.TestCase):
         self.r.stop()
         self.assertNotIn('power',self.r.document())
 
+    def test_stop_includes_final_rolling_windows_not_partial_point_one_group(self):
+        for i in range(1, 1201):
+            self.t = i / 120
+            self.r.flip(2)
+        self.r.update_live()
+        self.t = 10.1
+        self.r.flip(2)  # 最后半秒内的一帧耗时 100 ms
+        for i in range(1, 18):
+            self.t = 10.1 + i / 120
+            self.r.flip(2)
+        full = self.r.metrics(full=True)
+        self.r.stop()
+        live = self.r.live
+        self.assertAlmostEqual(live['minimum_fps'], 109.)
+        self.assertAlmostEqual(live['current_low'], 60.)
+        self.assertAlmostEqual(live['minimum_low'], 60.)
+        self.assertAlmostEqual(live['minimum_low_0_1pct'], 120.)
+        self.assertEqual(len(self.r.low01_groups), 1)
+        self.assertEqual(self.r.metrics(full=True), full)
+        self.assertEqual(self.r.document()['live'], live)
+
+    def test_stop_does_not_create_missing_windows(self):
+        for _ in range(50):
+            self.tick(10)
+        self.r.stop()
+        self.assertIsNone(self.r.live['minimum_fps'])
+        self.assertIsNone(self.r.live['minimum_low'])
+
     def test_stop_and_hundred_minutes(self):
         self.t=5999.99
         self.assertTrue(self.r.flip(0))

@@ -970,7 +970,7 @@ def _bench_score_text(d):
         _battery_txt = ('[color=%s]电池温度：从%.1f度到%.1f度[/color]\n'
                         % (COL_BALL, float(_bt0), float(_bt1)))
     return ('%s\n'
-            '平均每轮 %d 步模拟，平均差系数 %s\n'
+            '平均 %d 步/秒，平均差系数 %s\n'
             '分数依次为：%s\n'
             '%s'
             '每次飞行平均 %s 步运算，'

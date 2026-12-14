@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from danzhu.bench.sustained import score_windows
+from danzhu.bench.sustained import power_stats, score_windows
 
 
 def score(values, times=None, probes=()):
@@ -14,6 +14,20 @@ def score(values, times=None, probes=()):
 
 
 class SustainedTests(unittest.TestCase):
+    def test_raw_power_and_charge_guard(self):
+        watts = [3.] * 20 + [8.] * 5 + [None, float('nan')]
+        battery = [0] * len(watts)
+        data = power_stats(watts, battery, 12000.)
+        self.assertEqual((data['power_n'], data['power_mean'], data['power_min'],
+                          data['power_max'], data['ppw']), (25, 4., 3., 8., 3000))
+        for flags in ([1] * len(watts), [0, 1, 0], [0, None, 0], []):
+            rec = power_stats(watts, flags, 12000.)
+            self.assertIsNone(rec['ppw'])
+            self.assertEqual(rec['power_mean'], 4.)
+        for measurements in ([], [None], [0., 0.]):
+            self.assertIsNone(power_stats(measurements, battery, 12000.)['ppw'])
+        self.assertEqual(power_stats([3.004], [0], 12000.)['ppw'], round(12000./3.004))
+
     def test_exact_boundaries_and_35_means(self):
         rates = [14217] * 5 + [12000] * 340 + [10800] * 10 + [1] * 5
         result = score(rates)
