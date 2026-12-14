@@ -107,7 +107,7 @@ def main(rates):
             assert abs(root._render_fps - hz) < .01
             cpu.assert_called_once()
             assert len(root.bench_history) == before + 1
-            assert any(getattr(w, 'text', '') == '快速测试结果' for w in popup().content.walk())
+            assert popup().title == '快速测试结果'
             click('关闭')
             pump()
             assert popup() is root._bench_menu_popup

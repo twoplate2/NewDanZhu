@@ -65,6 +65,7 @@ from ..bench.low_runtime import ACTIVE
 from .text import (_FRAME_CALLS, _FRAME_END, _FRAME_SELF, _SINCE_LAUNCH,
                    _TEXUPD_ACTIVE, _set_label_text)
 from .widgets import _land_layer
+from .reports import fit_phrases, style_popup, GOLD
 
 
 class PlayMixin(object):
@@ -796,7 +797,7 @@ class PlayMixin(object):
         # 每轮次数选择(纵向: 标签一行, 按钮一行, 全自适应防溢出)
         lbl = self._fit_line(Label(text="每轮游戏次数：", halign="left", valign="middle",
                                    color=hex_rgb(COL_SUB) + (1,),
-                                   size_hint_y=None, height=dp(28)), 16)
+                                   size_hint_y=None, height=max(dp(28), sp(26))), 16)
         content.add_widget(lbl)
         sel_box = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(10))
         sel_btns = {}
@@ -807,6 +808,7 @@ class PlayMixin(object):
             b.bind(on_release=lambda _b, v=val: self._act(self.game.set_max_plays, v))
             sel_btns[val] = b
             sel_box.add_widget(b)
+        self._install_fit(*sel_btns.values())
         content.add_widget(sel_box)
 
         def _refresh_sel():
@@ -825,7 +827,7 @@ class PlayMixin(object):
         # 历史记录(ScrollView 可滚动, 最多显示最近 100 条)
         hist_lbl = self._fit_line(Label(text="最近完成的轮次：", halign="left", valign="middle",
                                         color=hex_rgb(COL_SUB) + (1,),
-                                        size_hint_y=None, height=dp(28)), 15)
+                                        size_hint_y=None, height=max(dp(28), sp(25))), 15)
         content.add_widget(hist_lbl)
         # 一行一条, 每条自己**单行自适应**。原来是"一个大 Label 用 \n 拼", 而
         # "最近第1轮  每轮50次  剩 17405 个弹珠" 要 255px、360dp 机器上只有 250px ⇒
@@ -838,11 +840,11 @@ class PlayMixin(object):
                 _rows.append(Label(
                     text="第%d轮  每轮%d次  剩 %d 个弹珠" % (i + 1, r["plays"], r["balance"]),
                     font_size="15sp", halign="left", valign="middle",
-                    color=hex_rgb(COL_TEXT) + (0.7,), size_hint_y=None, height=dp(26)))
+                    color=hex_rgb(COL_TEXT) + (0.7,), size_hint_y=None, height=max(dp(26), sp(24))))
         else:
             _rows.append(Label(
                 text="暂无完成的轮次记录", font_size="15sp", halign="left", valign="middle",
-                color=hex_rgb(COL_TEXT) + (0.7,), size_hint_y=None, height=dp(26)))
+                color=hex_rgb(COL_TEXT) + (0.7,), size_hint_y=None, height=max(dp(26), sp(24))))
         for _r in _rows:
             _r.bind(width=lambda w, *_: setattr(w, "text_size", (w.width, None)))
             inner.add_widget(_r)
@@ -879,11 +881,11 @@ class PlayMixin(object):
         content = BoxLayout(orientation='vertical', padding=dp(16), spacing=dp(12))
         title = self._fit_line(Label(text='帧率上限设定', bold=True, halign='center',
                                      color=hex_rgb(COL_TEXT) + (1,),
-                                     size_hint_y=None, height=dp(30)), 20)
+                                     size_hint_y=None, height=max(dp(30), sp(31))), 20)
         content.add_widget(title)
         value_lbl = Label(text='当前设定：%d Hz' % current, font_size='20sp', bold=True,
-                          halign='center', valign='middle', color=hex_rgb(COL_FIRE) + (1,),
-                          size_hint_y=None, height=dp(34))
+                          halign='center', valign='middle', color=hex_rgb(GOLD) + (1,),
+                          size_hint_y=None, height=max(dp(34), sp(31)))
         value_lbl.bind(size=lambda w, *_: setattr(w, 'text_size', w.size))
         content.add_widget(value_lbl)
         slider = Slider(min=0, max=len(values) - 1, step=1,
@@ -896,26 +898,19 @@ class PlayMixin(object):
             tick.bind(size=lambda w, *_: setattr(w, 'text_size', w.size))
             ticks.add_widget(tick)
         content.add_widget(ticks)
-        # ⚠️ 文案**保一行 + 字号尽量大**: 「系统全局设定」缩成「系统设定」省 2 字 = 22dp,
-        #    腾出来的宽度全换成字号(11sp -> 12sp, 实测 272dp)。弹窗 0.88 -> 0.96:
-        #    360dp 屏 290dp / 393dp 屏 321dp ⇒ 一行放得下。
-        #    ⚠️ 标点统一半角(`(`, `,`): 全角版 304dp@12sp 会在 360dp 屏折行。
-        #    ⚠️ 为什么不再大: 0.96 弹窗下 360dp 屏的字号上限是 12.9sp —— 13sp 要 296dp。
-        hint = Label(text='实际帧率上限=min(屏幕支持,系统设定,本窗口设定)',
+        hint = Label(text='实际帧率上限取三者中的最低值\n屏幕支持、系统设定、本窗口设定',
                      font_size='12sp', halign='center', valign='middle',
-                     color=hex_rgb(COL_SUB) + (1,), size_hint_y=None, height=dp(24))
-        hint.bind(size=lambda w, *_: setattr(w, 'text_size', w.size))
-        content.add_widget(hint)
+                     color=hex_rgb(COL_SUB) + (1,), size_hint_y=None)
+        content.add_widget(self._auto_h(fit_phrases(hint), dp(38), dp(4)))
         cpu_row = BoxLayout(size_hint_y=None,height=dp(38),spacing=dp(8))
-        cpu_row.add_widget(Label(text='优先性能核（实验）',font_size='16sp'))
+        cpu_row.add_widget(self._fit_line(Label(text='优先性能核（实验）', halign='center'), 16))
         cpu_switch = Switch(active=self.game.prefer_fast_cores,size_hint_x=None,width=dp(72))
         cpu_row.add_widget(cpu_switch)
         content.add_widget(cpu_row)
-        cpu_hint = Label(text='关闭：系统调度；开启：游戏主线程使用最高性能核组',
-                         font_size='11sp',halign='center',valign='middle',
-                         color=hex_rgb(COL_SUB)+(1,),size_hint_y=None,height=dp(32))
-        cpu_hint.bind(size=lambda w,*_:setattr(w,'text_size',w.size))
-        content.add_widget(cpu_hint)
+        cpu_hint = Label(text='关闭：系统调度\n开启：游戏主线程使用最高性能核组',
+                         font_size='12sp',halign='center',valign='middle',
+                         color=hex_rgb(COL_SUB)+(1,),size_hint_y=None)
+        content.add_widget(self._auto_h(fit_phrases(cpu_hint), dp(38), dp(4)))
         actions = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(8))
         cancel = Button(text='取消', font_size='16sp', bold=True, background_normal='',
                         background_color=hex_rgb(COL_BTN_OFF) + (1,))
@@ -924,9 +919,9 @@ class PlayMixin(object):
         actions.add_widget(cancel)
         actions.add_widget(confirm)
         content.add_widget(actions)
-        # ⚠️ 0.96 是配合上面那行文案算的: 11sp 要 271dp 而 0.88 的可用宽只有 261dp。
         popup = self._popup(0.96, 410, title='', content=content,
                             auto_dismiss=True, separator_height=0)
+        style_popup(popup)
 
         def _pick(_slider, value):
             picked[0] = values[int(round(value))]

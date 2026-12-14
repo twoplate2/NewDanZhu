@@ -23,8 +23,8 @@
    `BenchMixin` 排在 `PlayMixin` 之前(MRO), 同名方法会**静默**盖掉输入锁(见 root.py 抬头)。
    `_on_flip` 不在禁止之列: 它是 `Window.bind(on_flip=...)` 的回调, 不是控件事件。
 
-⚠️ **格式化文本是判据, 不是文案**: `_prog_text` / `_hp_result_text` /
-   `_bench_score_text` / `_power_log_text` / `_bench_frame_log` / `_startup_log_text` /
+⚠️ **格式化文本是判据, 不是文案**: `_prog_text` /
+   `_power_log_text` / `_bench_frame_log` / `_startup_log_text` /
    `_bench_low_summary_text` 里一个空格、一个单位、一个格式符都别动 —— 玩家是按这些字
    读数的, 改一个字符就是换了一次口径。
 """
@@ -49,7 +49,6 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
-from kivy.uix.widget import Widget
 from kivy.utils import platform
 
 # ⚠️ 帧计数器/字体账本那几个(**名字里的下划线是老的**, 新架构沿用同一批名字, 见各模块抬头):
@@ -65,13 +64,15 @@ from .text import (_COLD_FS, _FIT_HIST, _FRAME_BRK, _FRAME_CALLS, _FRAME_FIT, _F
                    COLD_FS_MIN_MS, fit_font_size, text_px)
 from .veil import _LoadVeil
 from .widgets import (FpsCurve, RotPopup, SpeedCurve, STAGE_ORDER, _app_version,
-                      _bench_result_title, _bench_score_text, _med5, _soc_result_title,
+                      _bench_result_title, _med5, _soc_result_title,
                       _startup_title)
 # ⚠️⚠️ `_FONT_WARM_HUD` / `_FONT_WARM_SIZES` **必须走模块属性读**(`winfx.xxx`), 不能
 #     `from .winfx import`: 这两个表在 `prebake_step` 里是**整个重绑**(`globals()[...] = tuple(...)`),
 #     不是原地改 —— from-import 拿到的是导入那一刻的 `()` / `None`, 之后永不更新,
 #     下面「字号预热表 N 项」会**恒印 0**(而真值是 48+4=52), 正是本工程反复防的自证失效。
 #     `_PREBAKE_DONE` 是下标原地改的 list, from-import 没有这个问题。
+from .reports import (Results, open_result, style_popup, shade, fit_phrases,
+                      BLUE, MINT, GOLD, MUTED, CORAL, ALT, BAND)
 from ..bench.sustained import power_stats, score_windows
 from . import winfx
 from .winfx import _PREBAKE_DONE
@@ -109,7 +110,7 @@ SLOW_RATE = 0.75
 # 采样期屏幕刷新率采样: {(场景标签, Hz): 次数}(见 `_bench_hz_tick`)。
 _BENCH_HZ = {}
 # 「快速测试历史」的表头。⚠️ 与数据行**分开排版**(见 `_show_bench_history`)。
-_HIST_COLS = ('时间', '平均/1%Low帧', '平均分/平均差系数')
+_HIST_COLS = ('时间', '平均帧率\n1% Low', '平均分\n平均差系数')
 # 本帧**主线程**烧了多少毫秒 CPU(线程级时钟)。写的人只有 `_on_flip`, 读的人只有跑分面板。
 _FRAME_THR = [0.0]
 # 线程级时钟。⚠️ Windows 没有 `thread_time`, 退回 `process_time` —— 桌面精度只有 15.6ms,
@@ -201,7 +202,7 @@ def _bench_menu_desc(width=None, font_size=None):
     limit = max(1., float(width) - 2.)  # 留出 SDL 整数像素取整余量。
     for title, body in rows:
         tokens = []
-        for token in re.findall(r'1% Low 帧|CPU|\d+秒|功耗|温度|频率|性能|测试|信息|记录|计算|散热|.', body):
+        for token in re.findall(r'1% Low 帧|CPU 单核|CPU|\d+秒|单核|浮点|满载|功耗|温度|频率|帧率|性能|测试|信息|记录|计算|散热|模拟|运行|游戏|实时|查看|变化|持续|进行|.', body):
             if token in '，。、：；！？' and tokens:
                 tokens[-1] += token  # 标点不单独跑到下一行开头。
             else:
@@ -572,7 +573,7 @@ class BenchMixin(object):
 
         ⚠️ 面板上**先说人话**; 原始数字/核号留在括号里 —— 它们是"系统到底答没答应"的
            唯一硬证据, 删了就没法诊断。
-        ⚠️ **非安卓返回空串**, 由 `_hp_summary_text` 过滤掉: PC 上永远是「未锁定（非安卓）」
+        ⚠️ **非安卓返回空串**, 由 成绩面板过滤掉: PC 上永远是「未锁定（非安卓）」
            —— 那是**恒定值**, 而这块面板的成文规则是"有唯一预期值的, 只在偏离时才有信息"。
         """
         if platform != "android":
@@ -603,124 +604,79 @@ class BenchMixin(object):
         return "跑分线程没提权，可能被画面抢 CPU（%s）" % (
             _pr.get("reason", "未执行") or "未知原因")
 
-    def _hp_result_text(self, d, opt_lines=()):
-        """CPU 高压的**成绩正文** —— 结果弹窗与历史「详情」**共用这一份**。
-
-        ⚠️ 详情原来有自己的「成绩 / 频率 / 过程」三段版式, 与结果弹窗**两套说法**(同一个数
-           一个写「平均 A / 最低 B」、另一个写「最低 B，平均 A」)。两处各写一份**迟早脱钩**
-           ⇒ 合成这一份, 两边都调它。
-
-        ⚠️ 入参 `d` 用**记录里的字段名**(`hp_history` 那套)。现场那条路先用同样的键组一个
-           dict 再传进来 ⇒ 「刚跑完」与「翻历史」走**同一条渲染路径**。
-        ⚠️ `opt_lines` 是**只在现场才有**的两行(`_hp_cpu_pin_line` / `_hp_tid_prio_line`
-           —— 那是 android 运行时状态, 记录里没存) ⇒ 详情传空。
-        ⚠️ 缺字段一律印「—」, **绝不回填**(老记录没有 `mad` / `windows` 之类)。
-        """
-        _sec = float(d.get('sec') or SOC_SUSTAIN_WALL_SEC)
-        _avg = _hp_score(d)
-        if d.get('score_method') == 'elapsed_weighted_v1':
-            start, stop, step = d['score_start_s'], d['score_end_s'], d['group_sec']
-            groups = d['group_means']
+    def _hp_body(self, record, *, history=False):
+        """高压结果和历史共用同一布局。历史只显示当时保存的数据。"""
+        body = Results()
+        if not record:
+            body.note('有效时段采样不足，本次未计分。', CORAL)
+            return body
+        d = record
+        duration = float(d.get('sec') or SOC_SUSTAIN_WALL_SEC)
+        body.meta(d, history)
+        average = _hp_score(d)
+        mad = d.get('mad')
+        if mad is None and not d.get('score_method'):
+            mad = _mad_coef([int(x) for x in d.get('windows') or [] if x > 0])
+        body.highlights(('平均成绩（步/秒）', '—' if average is None else str(average)),
+                        ('平均差系数', '—' if mad is None else '%.2f%%' % mad))
+        current = d.get('score_method') == 'elapsed_weighted_v1'
+        if current:
+            start, end, step = d['score_start_s'], d['score_end_s'], d['group_sec']
+            samples = [str(round(x)) for x in d['group_means']]
+            body.section('连续高压测试 %d 秒' % duration, '第%g至%g秒，共%g秒' % (start, end, end-start))
+            body.pair('第%g至%g秒平均' % (start, start+step), samples[0]+' 步/秒')
+            body.pair('第%g至%g秒平均' % (end-step, end), samples[-1]+' 步/秒')
             decay = round(d['decay'], 1)
-            change = ('下降' if decay > 0 else '增加' if decay < 0 else '变化')
-            score_lines = [
-                '成绩统计：第%g至%g秒，共%g秒' % (start, stop, stop - start),
-                '第%g至%g秒平均 %d 步/秒' % (start, start + step, round(groups[0])),
-                '第%g至%g秒平均 %d 步/秒' % (stop - step, stop, round(groups[-1])),
-                '性能%s %.1f%%' % (change, abs(decay)),
-            ]
-            _mn, _mc = round(d['min']), d['mad']
-            sample_line = '每%g秒平均成绩（%d组，步/秒）' % (step, len(groups))
-            sample_line += chr(10) + ' / '.join(str(round(x)) for x in groups)
         else:
-            # 旧档缺少真实窗口时刻，不能把序号当秒数，也不能套用新评分。
-            _w = [int(x) for x in (d.get('windows') or []) if x > 0]
-            _f, _l, _mn = d.get('first'), d.get('last'), d.get('min')
-            _decay = float(d.get('decay') or 0.)
-            _mc = d.get('mad')
-            if _mc is None:
-                _mc = _mad_coef(_w)
-            score_lines = ['旧版统计（首末单次采样）',
-                           '首 %s → 末 %s 步/秒（%s %.0f%%）' % (
-                               '—' if _f is None else int(_f), '—' if _l is None else int(_l),
-                               '增加' if _decay < 0 else '降', abs(_decay))]
+            # 旧版存的是单次首末样本；沿用原来的中点抽样，不能套用新分组。
+            step = HP_SAMPLE_SEC
+            body.section('连续高压测试 %d 秒' % duration, '旧版统计')
+            body.note('首末单次采样')
+            for caption, key in (('首', 'first'), ('末', 'last')):
+                body.pair(caption, '—' if d.get(key) is None else '%d 步/秒' % d[key])
+            decay = d.get('decay')
+            raw = [int(x) for x in (d.get('windows') or []) if x > 0]
             samples = []
-            if _w:
-                for k in range(max(1, int(_sec // HP_SAMPLE_SEC))):
-                    index = round((k + .5) * HP_SAMPLE_SEC * len(_w) / max(_sec, 1.))
-                    samples.append(str(_w[min(len(_w) - 1, index)]))
-            sample_line = '每%d秒采样成绩：' % HP_SAMPLE_SEC + (' / '.join(samples) or '—')
-        # 频率行取平均，避免双峰样本的中位数只落在高频或低频的一端。
-        _fm = int(d.get('freq_mean', 0) or 0)
-        if _fm > 0:
-            _freq = ("平均 %dMHz（%d到%d）"
-                     % (_fm, int(d.get('freq_min', 0) or 0),
-                        int(d.get('freq_max', 0) or 0)))
-        else:
-            _freq = "没采到（非安卓 / 读不到 sysfs）"
-        _bm = d.get('battery_mean')
-        if _bm is not None and int(d.get('battery_n', 0) or 0) > 0:
-            # ⚠️ 尾巴上「，N 个采样」删掉了(采样数在记录 JSON 里照旧存着)。
-            # ⚠️ 「最低xx/最高xx」简化为「（x到y）」: 原写法在 360dp 上会**折行**。
-            #    ⚠️ 用的是**「到」**(U+5230) 不是连字符 —— 玩家点名的写法。
-            _battery = ("平均 %.1f度（%.1f到%.1f）"
-                        % (float(_bm), float(d.get('battery_min', _bm)),
-                           float(d.get('battery_max', _bm))))
-        else:
-            _battery = "没采到（非安卓 / 系统未提供）"
-        # ---- 电池功率 / 电压·电流 / 能效跑分 ----
-        # ⚠️⚠️ **老记录的判据是「键在不在」, 不是「值是不是 None」** —— 老存档里根本没有
-        #    `power_*`, 那种情况**整块不印**; 印成"没采到"就是把「当时没采集」和
-        #    「这台采不到」混成同一个词。
-        _plines = []
-        _pm = d.get('power_mean')
-        if _pm is not None:
-            _pt = ("电池功率：平均 %.2fW（%.2f到%.2f）"
-                   % (float(_pm), float(d.get('power_min', _pm)),
-                      float(d.get('power_max', _pm))))
-            if d.get('power_plugged'):
-                _pt += "\n测试期间接入过电源，不计算每W跑分"
-            elif d.get('power_status_known') is False:
-                _pt += "\n无法确认供电状态，不计算每W跑分"
-            _plines.append(_pt)
-        elif d.get('power_src') == 'zero':
-            # 与"读不到"**必须分开说**: 这条 API 在、只是恒返回 0 ⇒ 这台大概率没有 fuel gauge。
-            _plines.append("电池功率：接口在、但恒为 0（这台大概率没有 fuel gauge）")
-        elif 'power_mean' in d:
-            _plines.append("电池功率：没采到（非安卓 / 系统未提供电流）")
-        # ⚠️ **电压/电流那一行从面板撤掉了**(采集与落盘照旧: `volt_*` / `amp_*` 还在记录 JSON
-        #    里, 只是不显示)。
-        # 旧记录即使存了插电时的分数也不展示。空值不能用面板上的舍入值反推。
-        _ppw = d.get('ppw')
-        if _ppw is not None and not d.get('power_plugged') and d.get('power_status_known', True):
-            # ⚠️ 标签里的「W」已经说明了单位 ⇒ 数值后面**不再重复写「·W」**。
-            _plines.append("每W跑分：%d 步/秒" % int(_ppw))
-        # ⚠️ 「总耗电」与「电流刷新」两行**从面板撤掉**(采集与落盘照旧: `wh` / `power_stats`
-        #    还在记录 JSON 里) —— 撤的只是显示。
-        _pwr_txt = "".join(chr(10) + x for x in _plines)
-        # ⚠️⚠️ **"热限制等级 / 本机 thermal zone"那两行从界面上删掉了**: 用词对看结果的人
-        #    就是噪音, 而它回答的问题**已经有结论了**(真机实测 32 个 thermal zone 里一个
-        #    电池的都没有 ⇒ "更细的温度源"这条走不通)。
-        #    ⚠️ **采集本身留着**(`_hp_battery` 的 `thermal` / `zones`) —— 只是不显示。
-        # ⚠️⚠️ **老记录根本没有这两个键** ⇒ **不能印成**"读不到(设备不支持 Thermal HAL)":
-        #    "当时没采集"和"这台读不到"是**两件不同的事**, 印同一个词就是假结论。
-        #    ⇒ 老记录**整段不印**。判据用"**键在不在**", 不用"值是不是 None"。
-        _o = [x for x in (opt_lines or ()) if x]
-        _n = chr(10)
-        return (str(d.get('head', '') or '') + _n
-                # ⚠️ 与历史详情、空态那句**用同一个说法**: 「连续高压测试 N 秒」, 全工程只此一种。
-                + "连续高压测试 %d 秒" % int(_sec) + _n
-                + "".join(x + _n for x in _o)
-                + _n.join(score_lines) + _n
-                + "最低 %s，平均 %s 步/秒" % (
-                    '—' if _mn is None else int(_mn), '—' if _avg is None else _avg) + _n
-                + ("平均差系数 %.2f%%" % _mc if _mc is not None else "平均差系数 无数据")
-                # ⚠️ 这里**只留一个换行**(原来 `_n + _n` 那版是"成绩 / 频率 / 过程"三块版式
-                #    带过来的空行, 合并成一份之后就是多余的)。
-                + _n
-                + sample_line + _n
-                + ("跑分核频率：" if d.get('freq_pinned') else "CPU 频率：") + _freq + _n
-                + "电池温度：" + _battery + _pwr_txt)
+            if raw:
+                for k in range(max(1, int(duration // step))):
+                    i = round((k + .5) * step * len(raw) / max(1., duration))
+                    samples.append(str(raw[min(len(raw)-1, i)]))
+        if decay is not None:
+            direction = '下降' if decay > 0 else '增加' if decay < 0 else '持平'
+            body.pair('性能变化', '%s %.1f%%' % (direction, abs(decay)),
+                      CORAL if decay > 0 else MINT if decay < 0 else COL_TEXT)
+        body.pair('最低成绩', '—' if d.get('min') is None else '%d 步/秒' % round(d['min']))
+        body.section('每%g秒%s成绩' % (step, '平均' if current else '采样'),
+                     '%d组 · 步/秒' % len(samples) if samples else '')
+        body.numbers(samples)
+        body.section('设备状态')
+        for caption, prefix, fmt, unit in (
+                ('跑分核频率' if d.get('freq_pinned') else 'CPU 频率', 'freq', '%d', 'MHz'),
+                ('电池温度', 'battery', '%.1f', '度'), ('电池功率', 'power', '%.2f', 'W')):
+            key = prefix + '_mean'
+            if prefix == 'power' and key not in d:
+                continue
+            value = d.get(key)
+            if value is None or (prefix == 'freq' and value <= 0) or (
+                    prefix == 'battery' and not d.get('battery_n')):
+                body.pair(caption, '未采到', MUTED)
+                if prefix == 'power' and d.get('power_src') == 'zero':
+                    body.note('电流读数恒为 0。')
+                continue
+            low, high = d.get(prefix+'_min'), d.get(prefix+'_max')
+            body.pair('平均'+caption, (fmt % value)+' '+unit)
+            if low is not None and high is not None:
+                body.pair(caption+'范围', '%s 到 %s %s' % (fmt % low, fmt % high, unit), MUTED, .43)
+        if d.get('power_plugged'):
+            body.note('测试期间接入过电源，不计算每W跑分', CORAL)
+        elif d.get('power_status_known') is False and d.get('power_mean') is not None:
+            body.note('无法确认供电状态，不计算每W跑分', CORAL)
+        elif d.get('ppw') is not None and d.get('power_status_known', True):
+            body.note('每W跑分：%d 步/秒' % int(d['ppw']), MINT, 14)
+        if not history:
+            for note in (self._hp_cpu_pin_line(), self._hp_tid_prio_line()):
+                body.note(note)
+        return body
 
     def _hp_record(self):
         """现场结果和历史共用同一份统计，窗口及相对时间完整保留。"""
@@ -751,26 +707,6 @@ class BenchMixin(object):
             record[key] = battery.get(key)
         return record
 
-    def _hp_summary_text(self, record=None):
-        record = record or self._hp_record()
-        if not record:
-            return '有效时段采样不足，本次未计分。'
-        return self._hp_result_text(dict(record, head=record['device']),
-                                    (self._hp_cpu_pin_line(), self._hp_tid_prio_line()))
-
-    def _hp_body(self, content, text, size):
-        """小屏长文本可滚动，曲线和关闭按钮留在正文之外。"""
-        body = Label(text=text, font_size=sp(size), halign='left', valign='top',
-                     color=hex_rgb(COL_TEXT) + (1,), size_hint_y=None)
-        self._auto_h(body, dp(100), dp(6))
-        view = ScrollView(do_scroll_x=False, size_hint_y=None)
-        def resize(*_):
-            view.height = min(body.height, max(dp(100), self._veq()[1] * .92 - dp(176)))
-        body.bind(height=resize)
-        resize()
-        view.add_widget(body)
-        content.add_widget(view)
-
     def _hp_done(self):
         """高压测试结束: 弹结果弹窗。"""
         # ⚠️⚠️ **必须撤黑屏**: 黑屏是后来才启用的, 而 `_hide_bench_dim()` 当初**只加在了
@@ -787,14 +723,9 @@ class BenchMixin(object):
             self.hp_history.append(record)
             self.hp_history = self.hp_history[-100:]
             self._save_hp_history()
-        _txt = self._hp_summary_text(record)
-        content = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
-        # ⚠️ 标题改成 `高压测试 v0.x.x`, 正文那行不再带版本。
-        title_lbl = self._fit_line(Label(text=_soc_result_title(), bold=True, halign="center",
-                                         color=hex_rgb(COL_TEXT) + (1,),
-                                         size_hint_y=None, height=dp(28)), 20)
-        content.add_widget(title_lbl)
-        self._hp_body(content, _txt, 15)
+        content = BoxLayout(orientation="vertical")
+        body = self._hp_body(record)
+        content.add_widget(body)
         # ⚠️ **没有「保存日志」按钮**(「删掉高压测试的写入文件功能」)。
         #    历史记录照旧落盘(JSON), 只是不再导出 txt。
         _btnrow = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6),
@@ -849,12 +780,11 @@ class BenchMixin(object):
                            size_hint_y=None, height=dp(46))
         _btnrow.add_widget(close_btn)
         content.add_widget(_btnrow)
-        popup = self._popup(0.90, 460, title="", content=content,
+        popup = self._popup(0.90, 460, title=_soc_result_title(), content=content,
                             auto_dismiss=True, separator_height=0)
         close_btn.bind(on_release=popup.dismiss)
         popup.bind(on_dismiss=self._restore_bench_menu)
-        popup.open()
-        self._popup_fit_content(popup, content)
+        open_result(popup, body, _btnrow)
 
     def _restore_bench_menu(self, *_):
         """仅恢复从菜单进入的测试；普通弹窗、独立测试入口不强行弹菜单。"""
@@ -887,8 +817,8 @@ class BenchMixin(object):
         _ver = _app_version()
         _title = ('性能测试 ' + _ver) if _ver else '性能测试'
         title_lbl = self._fit_line(Label(text=_title, bold=True, halign='center',
-                                         color=hex_rgb(COL_TEXT) + (1,),
-                                         size_hint_y=None, height=dp(30)), 20)
+                                         color=hex_rgb(GOLD) + (1,),
+                                         size_hint_y=None, height=max(dp(30), sp(31))), 20)
         content.add_widget(title_lbl)
         # ⚠️ 文案在 `_bench_menu_desc()` 里(抽出去是为了让测量脚本能量到**出货这一份**)。
         desc_lbl = Label(text=_bench_menu_desc(), markup=True,
@@ -915,6 +845,7 @@ class BenchMixin(object):
                             background_normal='', background_down='',
                             background_color=normal, color=hex_rgb(ink) + (1,),
                             size_hint_y=None, height=dp(height))
+            self._install_fit(button)
             button.bind(state=lambda widget, state: setattr(
                 widget, 'background_color', pressed if state == 'down' else normal))
             return button
@@ -925,7 +856,7 @@ class BenchMixin(object):
         hph_btn = menu_button('高压测试历史', 1)
         info_btn = menu_button('游戏信息', 2)
         cap_btn = menu_button('帧率上限设定', 2)
-        # ⚠️⚠️ **宽度 0.92 是算出来的, 不是拍的**: 说明那三条要用全角逗号, 第 2 条要 269px,
+        # 说明按实际可用宽度折行，预留弹窗外壳和内容区的内边距。
         #    而弹窗宽度按 `宽 × 屏宽dp − 56`(外壳 24 + 正文内边距 32)算可用宽 —— 360dp 上
         #    0.92 给 275px(余 6px)。本文件里另外两张历史面板早就用 0.92, 这一处改完就统一了。
         #    ⚠️ **改这一行必须同步改测量脚本里的可用宽** —— 那个式子是**手抄**的,
@@ -933,6 +864,7 @@ class BenchMixin(object):
         popup = self._popup(0.92, 520, title='', content=content,
                             auto_dismiss=True, separator_height=0)
         self._bench_menu_popup = popup
+        style_popup(popup)
         start_btn.bind(on_release=lambda *_: self._bench_menu_run(self._start_bench_test))
         hist_btn.bind(on_release=lambda *_: self._show_bench_history())
         info_btn.bind(on_release=lambda *_: self._show_startup_info())
@@ -1017,8 +949,8 @@ class BenchMixin(object):
         content = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
         # 标题是 `跳跳的弹珠机v0.x.x` —— 版本号全工程只在这里出现一次, 正文那行只剩制作时刻。
         title_lbl = self._fit_line(Label(text=_startup_title(), bold=True, halign='center',
-                                         color=hex_rgb(COL_TEXT) + (1,),
-                                         size_hint_y=None, height=dp(30)), 20)
+                                         color=hex_rgb(GOLD) + (1,),
+                                         size_hint_y=None, height=max(dp(30), sp(31))), 20)
         content.add_widget(title_lbl)
         rows = []
         # ⚠️ 这里原来印一行「游戏版本　v0.x.x」, 而上面那个标题就是同一个数 —— 同一屏同一个数
@@ -1041,7 +973,10 @@ class BenchMixin(object):
             lb = Label(text=_text, font_size=_size, halign=_align, valign='middle',
                        markup=_markup,          # ⚠️ 温度/功耗 那行要用 markup 给数字上金色
                        color=hex_rgb(COL_SUB) + (1,), size_hint_y=None, height=dp(_h0))
-            lb.bind(width=lambda w, *_: setattr(w, 'text_size', (w.width, None)))
+            if _markup:
+                lb.bind(width=lambda w, *_: setattr(w, 'text_size', (w.width, None)))
+            else:
+                fit_phrases(lb)
             lb.bind(texture_size=lambda w, ts: setattr(w, 'height', max(dp(_h0), ts[1] + dp(4))))
             return lb
 
@@ -1123,6 +1058,7 @@ class BenchMixin(object):
                                                     #    与上面那行 BoxLayout **必须成对改**
         popup = self._popup(0.84, need + dp(64), title='', content=content,
                             auto_dismiss=True, separator_height=0)
+        style_popup(popup)
         # ⚠️ 实时行的定时器: **弹窗一关就必须 unschedule** —— 否则它会一直跑下去
         #    (每开一次面板再攒一个), 而它每 0.5 秒要 `registerReceiver` 一次(还要读 3 个
         #    sysfs 取 CPU 频率)。两条实时行**共用这一个 tick**, 所以这里只有一处 unschedule。
@@ -2629,52 +2565,9 @@ class BenchMixin(object):
         if len(self.bench_history) > 100:
             self.bench_history.pop(0)
         self._save_bench_history()
-        content = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
-        # ⚠️ 标题改成 `性能测试 v0.x.x`(见 `_bench_result_title`), 正文那行不再带版本。
-        title_lbl = self._fit_line(Label(text=_bench_result_title(), bold=True,
-                                         halign='center', color=hex_rgb(COL_TEXT) + (1,),
-                                         size_hint_y=None, height=dp(28)), 20)
-        content.add_widget(title_lbl)
-        _lows = getattr(self, "_render_lows", {}) or {}
-        _pct = getattr(self, "_render_pct", {}) or {}
-        if _lows:
-            # 排版: 平均帧率**独占一行**, 其余四个两两一行。
-            _low_txt = ('平均帧率： %.1f    中位帧率：%.1f\n'
-                        '1%%Low：%.1f    10%%Low：%.1f\n'
-                        'p99帧率：%.1f    p90帧率：%.1f') % (
-                            render_fps, render_median, _lows.get(1, 0.0), _lows.get(10, 0.0),
-                            _pct.get(99, 0.0), _pct.get(90, 0.0))
-        else:
-            _low_txt = '平均帧率： %.1f　中位帧率：%.1f\n1%%Low帧率：%.1f' % (
-                render_fps, render_median, render_1low)
-        # ⚠️ 成绩面板**不放**版本/制作日期 —— 版本加在 **"安卓版本后面"**(不是标题后面),
-        #    和机器名排在一起: 读成绩的人先看"哪台机器", 紧接着就是"哪个包"。
-        # ⚠️ 版本号拿不到时**不留空尾巴**(`_app_version()` 可能返回空串)。
-        _ver = ""
-        try:
-            _ver = str(_app_version() or "")
-        except Exception:
-            _ver = ""
-        # ⚠️ 三段并列用 `/` 分隔(原来是两个空格, 印出来版本号看着像系统版本的一部分):
-        #    `机器 / 安卓 / 游戏版本`。
-        _dev_ver = (dev + " / " + _ver) if _ver and _ver not in dev else dev
-        # ⚠️ 高压那行**没有数据就整行不印**(不印假数)、口径统一成「连续高压测试 N 秒」。
-        _s_txt = (('连续高压测试 %d 秒：首 %d → 末 %d 步/秒（降 %.0f%%）· 最低 %d\n'
-                   % (int(SOC_SUSTAIN_WALL_SEC), int(_s_first), int(_s_last),
-                      int(_s_decay), int(_s_min)))
-                  if _sv else '')
-        # ⚠️ 改成调**共用渲染**函数 —— 现场这个弹窗与历史「详情」重开的那个**必须长一模一样**。
-        #    ⚠️ 传进去的就是**刚刚存进历史的那个 dict** ⇒ 两边同源, 连"老记录缺字段"的处理
-        #       都只有一份。
-        score = _bench_score_text(_rec)
-        # ⚠️⚠️ **字号必须与历史「详情」一致**(15sp → 双方一起落到 **14sp**): 同一个
-        #    `_bench_score_text` 渲染出来, 一个不怎么折行、一个"各种乱换行"。
-        #    ⚠️ 改这里要连带看 `_auto_h` 的**基准高度**: 字号小了内容也矮, 基准还留着老的大数
-        #       就会多出一块空白。
-        score_lbl = Label(text=score, markup=True, font_size='14sp', halign='left', valign='top',
-                          color=hex_rgb(COL_TEXT) + (1,), size_hint_y=None, height=dp(130))
-        self._auto_h(score_lbl, dp(130), dp(6))
-        content.add_widget(score_lbl)
+        content = BoxLayout(orientation="vertical")
+        body = self._quick_body(_rec)
+        content.add_widget(body)
 
         # ⚠️⚠️ **两个按钮都挪到面板底部, 左边「帧率曲线」右边「关闭」**, 并且**这个面板只能靠
         #    「关闭」关掉**(`auto_dismiss=False`) —— 点面板外面不再关它: 原来「帧率曲线」夹在
@@ -2691,30 +2584,14 @@ class BenchMixin(object):
         _btnrow.add_widget(curve_btn)
         _btnrow.add_widget(close_btn)
 
-        _sep = Widget(size_hint_y=None, height=dp(1))
-        with _sep.canvas.before:                      # 同 `_row_bg` 的写法
-            Color(*hex_rgb(COL_DIV))
-            _sep._line = Rectangle(pos=_sep.pos, size=_sep.size)
-        _sep.bind(pos=lambda w, *_: setattr(w._line, "pos", w.pos),
-                  size=lambda w, *_: setattr(w._line, "size", w.size))
-        content.add_widget(_sep)
-
-        diag_lbl = Label(text=self._bench_low_summary_text(), font_size='14sp',
-                         halign='left', valign='top',
-                         color=hex_rgb(COL_SUB) + (1,), size_hint_y=None, height=dp(110))
-        self._auto_h(diag_lbl, dp(0), dp(0))
-        content.add_widget(diag_lbl)
-        # ⚠️ **必须最后 add** —— 竖向 `BoxLayout` 按 add 的先后从上往下排, 先加的那批在上。
-        #    第一版把这一行加在 `score_lbl` 后面, 结果两个按钮卡在成绩块和诊断块**中间**。
         content.add_widget(_btnrow)
 
-        popup = self._popup(0.90, 460, title='', content=content,
+        popup = self._popup(0.90, 460, title=_bench_result_title(), content=content,
                             auto_dismiss=False, separator_height=0)
         # ⚠️ 绑定必须在 `popup` 建出来之后(和隐藏档弹窗同一个写法)。
         close_btn.bind(on_release=popup.dismiss)
         popup.bind(on_dismiss=self._restore_bench_menu)
-        popup.open()
-        self._popup_fit_content(popup, content)
+        open_result(popup, body, _btnrow)
         self._prog_stop()
         self._status_message(getattr(self, '_bench_saved_status', ''))
         self._act(self.game._controls, True)           # 理由同 `_start_bench_test`: 状态位在 Game
@@ -4201,7 +4078,7 @@ class BenchMixin(object):
         content = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
         title = self._fit_line(Label(text='帧率曲线 · 放大', bold=True, halign='center',
                                      color=hex_rgb(COL_TEXT) + (1,),
-                                     size_hint_y=None, height=dp(26)), 19)
+                                     size_hint_y=None, height=max(dp(26), sp(30))), 19)
         content.add_widget(title)
         sv = ScrollView(size_hint=(1, None), height=dp(292), do_scroll_y=False,
                         bar_width=dp(5))
@@ -4265,7 +4142,7 @@ class BenchMixin(object):
         content = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
         title = self._fit_line(Label(text='帧率曲线', bold=True, halign='center',
                                      color=hex_rgb(COL_TEXT) + (1,),
-                                     size_hint_y=None, height=dp(26)), 19)
+                                     size_hint_y=None, height=max(dp(26), sp(30))), 19)
         content.add_widget(title)
         # ⚠️ 历史那条路把**当时**的帧率档位传进来 —— 纵轴上限必须是当时的,
         #    拿现在的档位去画历史那张会把曲线压扁或拉长。
@@ -4285,7 +4162,7 @@ class BenchMixin(object):
                           % (avg, med, low),
                      font_size='13sp', halign='center', valign='middle',
                      color=hex_rgb(COL_SUB) + (1,), size_hint_y=None, height=dp(22))
-        note.bind(width=lambda w, *_: setattr(w, 'text_size', (w.width, None)))
+        self._auto_h(fit_phrases(note), dp(22), dp(3))
         content.add_widget(note)
         # ⚠️ 这行**说明两张图各是什么口径**: 让看图的人知道"上面那条线不是平均值,
         #    是每几帧里最慢的那帧"(所以看着比实际差), 以及"点一下能看到每一帧的原始值"。
@@ -4354,7 +4231,7 @@ class BenchMixin(object):
             _c = BoxLayout(orientation='vertical', padding=dp(16), spacing=dp(10))
             _ttl = self._fit_line(Label(text='保存日志', bold=True, halign='center',
                                         color=hex_rgb(COL_TEXT) + (1,),
-                                        size_hint_y=None, height=dp(28)), 19)
+                                        size_hint_y=None, height=max(dp(28), sp(30))), 19)
             _c.add_widget(_ttl)
             # ⚠️ 措辞是「**现有的**」而不是「全部历史」—— 玩家 2026-09-20 明确更正:
             #    「因为清空的时候会清 log，所以保存的也不是历史所有，而是**能保存的所有**」。
@@ -4511,14 +4388,15 @@ class BenchMixin(object):
         except Exception:
             return ''
 
-    def _show_history_table(self, title, headers, records, values, detail, clear, footnote, empty_text):
-        """两种历史共用响应式表格：列对齐、控件随窗口缩放、短表不撑出大块留白。"""
+    def _show_history_table(self, title, headers, records, values, detail, clear, footnote, empty_text,
+                            *, primary=1, paired=False):
+        """三种历史共用表格。复合列显式分两行，与表头逐行对应。"""
         content=BoxLayout(orientation="vertical",padding=dp(12),spacing=dp(8))
         heading=BoxLayout(size_hint=(None,None),spacing=dp(4))
         heads=[]
         for text in (*headers,""):
-            label=Label(text=text.replace("/","/\n"),halign="center",valign="middle",
-                        bold=True,color=hex_rgb(COL_SUB)+(1,),size_hint_x=None)
+            label=Label(text=text,halign="center",valign="middle",
+                        bold=True,color=hex_rgb(BLUE)+(1,),size_hint_x=None)
             label.bind(size=lambda w,*_:setattr(w,"text_size",(w.width,None)))
             heading.add_widget(label);heads.append(label)
         scroll=ScrollView(size_hint=(1,None),do_scroll_x=False,bar_width=dp(3))
@@ -4527,22 +4405,24 @@ class BenchMixin(object):
         data_rows=[]
         if records:
             content.add_widget(heading)
-            for record in records:
+            for index, record in enumerate(records):
                 row=BoxLayout(size_hint=(None,None),spacing=dp(4))
+                shade(row, BAND if index % 2 == 0 else ALT)
                 labels=[]
-                for text in values(record):
+                for column, text in enumerate(values(record)):
+                    tint = MUTED if column == 0 else GOLD if column == primary else MINT
                     label=Label(text=text,halign="center",valign="middle",
-                                color=hex_rgb(COL_TEXT)+(1,),size_hint_x=None)
+                                color=hex_rgb(tint)+(1,),size_hint_x=None)
                     label._history_text=text
                     label.bind(size=lambda w,*_:setattr(w,"text_size",w.size))
                     row.add_widget(label);labels.append(label)
                 button=Button(text="详情",bold=True,background_normal="",size_hint_x=None,
-                              background_color=hex_rgb(COL_BTN)+(1,))
+                              color=hex_rgb('#d5e9ff')+(1,),background_color=hex_rgb('#284361')+(1,))
                 button.bind(on_release=lambda _b,record=record:detail(record))
                 row.add_widget(button);inner.add_widget(row)
                 data_rows.append((row,labels,button))
             scroll.add_widget(inner);content.add_widget(scroll)
-            foot=Label(text=footnote,halign="left",valign="top",color=hex_rgb(COL_SUB)+(1,),size_hint_y=None)
+            foot=Label(text=footnote,halign="left",valign="middle",color=hex_rgb(MUTED)+(1,),size_hint_y=None)
             content.add_widget(foot)
         else:
             empty=Label(text=empty_text,halign="center",valign="middle",color=hex_rgb(COL_SUB)+(1,),size_hint_y=None)
@@ -4550,12 +4430,14 @@ class BenchMixin(object):
             content.add_widget(empty)
         actions=BoxLayout(size_hint_y=None,spacing=dp(8))
         if records:
-            clear_btn=Button(text="清空历史",bold=True,background_normal="",background_color=hex_rgb(COL_DARKRED)+(1,))
+            clear_btn=Button(text="清空历史",bold=True,background_normal="",color=hex_rgb(CORAL)+(1,),
+                             background_color=hex_rgb('#392935')+(1,))
             actions.add_widget(clear_btn)
-        close_btn=Button(text="关闭",bold=True,background_normal="",background_color=hex_rgb(COL_BTN_OFF)+(1,))
+        close_btn=Button(text="关闭",bold=True,background_normal="",background_color=hex_rgb(COL_BTN)+(1,))
         actions.add_widget(close_btn);content.add_widget(actions)
         popup=RotPopup(title=title,title_align="center",title_color=hex_rgb(COL_BALL)+(1,),
                        content=content,size_hint=(None,None),auto_dismiss=True,separator_height=0)
+        style_popup(popup)
         popup._history_headers=heads
         popup._history_rows=data_rows
         popup._history_scroll=scroll if records else None
@@ -4573,7 +4455,6 @@ class BenchMixin(object):
             scale=min(1.5,max(.8,width/dp(394)))
             if vh<dp(600):scale=min(scale,1.1)
             font=sp(15)*max(.93,scale)
-            compact=width<dp(350)
             popup.title_size=sp(19)*min(1.3,max(.93,scale))
             actions.height=dp(46)*min(1.2,max(.9,scale))
             for button in actions.children:button.font_size=sp(16)*min(1.25,max(.93,scale))
@@ -4581,16 +4462,18 @@ class BenchMixin(object):
             if chrome<=0 or chrome>dp(160):chrome=dp(68)
             max_height=vh*.92
             if records:
-                weights=(94.,104.,132.,64.)
+                weights=(90.,113.,120.,62.) if paired else (121.,90.,113.,62.)
                 columns=[(width-dp(12))*v/sum(weights) for v in weights]
+                compact=paired or text_px('12-30 23:59',font)>columns[0]-dp(5)
                 font_ratio=1.0
                 for index,column in enumerate(columns[:3]):
-                    texts=[heads[index].text]
+                    texts=[]
                     for _,labels,_ in data_rows:
                         text=labels[index]._history_text
                         if compact and index==0:text=text.replace(" ","\n",1)
                         texts.append(text)
-                    measured=max(text_px(line,font) for text in texts for line in text.split("\n"))
+                    measured=max([text_px(line,font,bold=True) for line in heads[index].text.split("\n")]
+                                 +[text_px(line,font) for text in set(texts) for line in text.split("\n")])
                     font_ratio=min(font_ratio,max(1.,column-dp(4))/max(1.,measured))
                 font*=font_ratio
                 heading.width=width;heading.height=dp(42)*max(1.,scale)
@@ -4598,7 +4481,8 @@ class BenchMixin(object):
                     label.width=column;label.font_size=font
                     label.text_size=(column,None);label.texture_update()
                 heading.height=max(heading.height,max(label.texture_size[1] for label in heads)+dp(8))
-                row_height=dp(40 if compact else 34)*max(.95,scale)
+                row_height=max(dp(45 if compact else 42)*max(.95,scale),
+                               font*(3.1 if compact else 1.6)+dp(6))
                 for row,labels,button in data_rows:
                     row.width=width;row.height=row_height
                     for index,(label,column) in enumerate(zip(labels,columns)):
@@ -4607,7 +4491,8 @@ class BenchMixin(object):
                         label.text=text;label.width=column
                         label.font_size=font
                     button.width=columns[3];button.font_size=font
-                foot.font_size=sp(12)*max(.95,scale)
+                foot_base=sp(12)*max(.95,scale)
+                foot.font_size=min(fit_font_size(line,foot_base,width-dp(4)) for line in footnote.splitlines())
                 foot.text_size=(width,None);foot.texture_update()
                 foot.height=max(dp(36),foot.texture_size[1]+dp(8))
                 fixed=dp(24)+content.spacing*3+heading.height+foot.height+actions.height
@@ -4643,9 +4528,9 @@ class BenchMixin(object):
             average,mad=_hp_score(record),record.get("mad")
             return (_hist_stamp(record.get("time")),"—" if average is None else "%d" % average,
                     "—" if mad is None else "%.2f%%" % float(mad))
-        return self._show_history_table("高压测试历史",("时间","平均值","平均差系数"),
+        return self._show_history_table("高压测试历史",("时间","平均值\n步/秒","平均差系数"),
             records,cells,self._show_hp_detail,self._clear_hp_history,
-            "平均值：物理引擎每秒模拟步数的平均值\n平均差系数：平均差 ÷ 平均值，越小越稳",
+            "平均值按物理引擎每秒模拟的步数计算\n平均差系数 = 平均差 ÷ 平均值，越小越稳",
             "暂无高压测试记录\n\n在性能测试菜单中选择「开始高压测试」")
 
     def _clear_hp_history(self):
@@ -4662,7 +4547,7 @@ class BenchMixin(object):
         content = BoxLayout(orientation='vertical', padding=dp(16), spacing=dp(10))
         ttl = self._fit_line(Label(text='清空 高压测试历史', bold=True, halign='center',
                                    color=hex_rgb(COL_TEXT) + (1,),
-                                   size_hint_y=None, height=dp(28)), 19)
+                                   size_hint_y=None, height=max(dp(28), sp(30))), 19)
         content.add_widget(ttl)
         # ⚠️⚠️ **正文里绝不能出现 markdown 星号** —— Kivy 的 Label 不认 markdown,
         #    `**3**` 会在屏幕上**原样显示成 `**3**`**。
@@ -4736,7 +4621,7 @@ class BenchMixin(object):
         _title_lbl = self._fit_line(Label(text=(title or '高压测试成绩曲线'),
                                           bold=True, halign='center',
                                           color=hex_rgb(COL_TEXT) + (1,),
-                                          size_hint_y=None, height=dp(26)), 19)
+                                          size_hint_y=None, height=max(dp(26), sp(30))), 19)
         content.add_widget(_title_lbl)
         curve = SpeedCurve(_w, value_decimals=value_decimals, flat_min_range=flat_min_range,
                            score_range=score_range,
@@ -4752,7 +4637,7 @@ class BenchMixin(object):
             _n2 = self._fit_line(Label(
                 text='每%g秒平均值，共%d组（步/秒）' % (group_sec, len(_w)),
                 halign='center', valign='middle', color=hex_rgb(COL_SUB) + (1,),
-                size_hint_y=None, height=dp(22)), 13)
+                size_hint_y=None, height=max(dp(22), sp(21))), 13)
         elif curve._dual:
             # 双轴必须**说清哪条是哪条**。颜色串从画线用的**同一批常量**拼 ——
             # 哪天调色板改了, 图例不会说谎。
@@ -4772,7 +4657,10 @@ class BenchMixin(object):
                              % (len(_w), unit_name, unit),
                         font_size='12sp', halign='center', valign='middle',
                         color=hex_rgb(COL_SUB) + (1,), size_hint_y=None, height=dp(20))
-        _n2.bind(width=lambda _w2, *_: setattr(_w2, 'text_size', (_w2.width, None)))
+        if not score_range and not curve._dual:
+            self._auto_h(fit_phrases(_n2), dp(20), dp(3))
+        else:
+            _n2.bind(width=lambda _w2, *_: setattr(_w2, 'text_size', (_w2.width, None)))
         content.add_widget(_n2)
         # ---- 粒度切换 ----
         # ⚠️ 实测「每 3 秒」**去不掉那些峰**: 两根挨着的峰合起来 = 10 格连续高值(2 秒),
@@ -4849,22 +4737,9 @@ class BenchMixin(object):
         return _ok
 
     def _show_hp_detail(self, r):
-        """某一条 CPU 高压记录的**详细成绩 + CPU 平均频率**。"""
-        # ⚠⚠ 正文改走**与结果弹窗共用的** `_hp_result_text` —— 原来那套「成绩/频率/过程」
-        #    三段版式**已删**(它与结果弹窗是**两套说法**: 同一个数一个写「平均 A / 最低 B」、
-        #    另一个写「最低 B，平均 A」)。
-        #    ⚠️ `opt_lines` 传空: 锁核/提优先级那两行是 **android 运行时状态**,
-        #       记录里没存 ⇒ **不印假值**。
-        #    ⚠️ 头一行只有 **设备 + 时间**; 记录里的 `version` 字段**照旧存着**(数据不动),
-        #       只是不上屏 —— 哪天想印回来不用改存档格式。
-        head = str(r.get('device', '?')).strip() + chr(10) + str(r.get('time', '--'))
-        _txt = self._hp_result_text(dict(r, head=head))
-        content = BoxLayout(orientation='vertical', padding=dp(16), spacing=dp(8))
-        title_lbl = self._fit_line(Label(text='高压测试详情', bold=True,
-                                         halign='center', color=hex_rgb(COL_BALL) + (1,),
-                                         size_hint_y=None, height=dp(28)), 19)
-        content.add_widget(title_lbl)
-        self._hp_body(content, _txt, 14)
+        content = BoxLayout(orientation="vertical")
+        body = self._hp_body(r, history=True)
+        content.add_widget(body)
         # 旧档没有时间边界和分组均值，不用原始点冒充新曲线。
         _btnrow = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6),
                             orientation='horizontal')
@@ -4917,41 +4792,63 @@ class BenchMixin(object):
         _btnrow.add_widget(close_btn)
         content.add_widget(_btnrow)
         _vw, _vh = self._veq()
-        popup = RotPopup(title='', content=content, size_hint=(None, None),
+        popup = RotPopup(title='高压测试详情', content=content, size_hint=(None, None),
                          width=0.88 * _vw, height=0.62 * _vh,
                          auto_dismiss=True, separator_height=0)
         close_btn.bind(on_release=popup.dismiss)
-        popup.open()
-        self._popup_fit_content(popup, content)
+        return open_result(popup, body, _btnrow)
+
+    def _quick_body(self, d, *, history=False):
+        """五次分数与帧率数据分区呈现，不把一组数字拼成可任意折行的字符串。"""
+        body = Results()
+        body.meta(d, history)
+        mad = d.get('phys_mad')
+        score = d.get('phys_fps')
+        body.highlights(('平均分（步/秒）', '—' if score is None else str(int(score))),
+                        ('平均差系数', '—' if mad is None else '%.2f%%' % mad))
+        runs = [str(int(v)) for v in (d.get('phys_fps_runs') or [])]
+        if runs:
+            body.section('每轮成绩', '步/秒')
+            body.numbers(runs)
+        if d.get('sust_fps_windows'):
+            body.section('连续高压测试', '%d 秒' % int(d.get('sust_sec') or 0))
+            body.pair('首 → 末', '%s → %s 步/秒' % (d.get('sust_first', '—'), d.get('sust_last', '—')), ratio=.30)
+            body.pair('最低成绩', '%s 步/秒' % d.get('sust_min', '—'))
+            if d.get('sust_decay_pct') is not None:
+                body.pair('性能变化', '%s %.1f%%' % ('下降' if d['sust_decay_pct'] > 0 else '增加',
+                                                 abs(d['sust_decay_pct'])))
+        body.section('帧率统计', '帧/秒')
+        def rate(key):
+            return '—' if d.get(key) is None else '%.1f' % d[key]
+        for caption, key in (('平均帧率', 'render_fps'), ('中位帧率', 'render_median'),
+                             ('1% Low', 'render_1low'), ('10% Low', 'render_10low'),
+                             ('p99帧率', 'render_p99'), ('p90帧率', 'render_p90')):
+            if key in d or key in ('render_fps', 'render_1low'):
+                body.pair(caption, rate(key), GOLD if key == 'render_fps' else MINT if key == 'render_1low' else COL_TEXT)
+        body.section('飞行模拟')
+        body.pair('每次飞行平均运算', '—' if d.get('avg_frames') is None else '%.1f 步' % d['avg_frames'])
+        body.pair('平均持续时间', '%.2f 秒' % (d['flight_ms']/1000.) if d.get('flight_ms') else '—')
+        body.pair('飞行期间可完成的模拟次数', '%.1f 次' % d['margin'] if d.get('margin') else '—', ratio=.72)
+        if d.get('battery_start_c') is not None and d.get('battery_end_c') is not None:
+            body.pair('电池温度', '%.1f 度 → %.1f 度' % (d['battery_start_c'], d['battery_end_c']), GOLD, .38)
+        diag = d.get('diag')
+        if diag:
+            for line in self._bench_low_summary_text(diag).splitlines():
+                title, _, value = line.partition('：')
+                if title in ('卡顿帧分布', '慢帧分布', '采样窗口'):
+                    body.section(title)
+                    body.grid([value.split('  ')])
+                elif value:
+                    body.pair(title, value, CORAL if title == '最慢一帧' else COL_TEXT,
+                              .38 if title == '最慢一帧' else .57)
+                else:
+                    body.note(line)
+        return body
 
     def _show_bench_detail(self, r):
-        """「快速测试历史」某一条的**详情** —— 点开的就是跑完那一刻的成绩面板。
-
-        ⚠️ 正文走 `_bench_score_text(r)` —— **与现场那个成绩面板共用同一份渲染**,
-           所以两边永远长一样(两处各写一份迟早脱钩)。
-        ⚠️ **不存逐帧数据**: 帧率曲线**只有刚跑完那一次**能看(原始采样还在内存里);
-           历史行**能找到数据就给按钮, 找不到就不给**。
-        """
-        content = BoxLayout(orientation='vertical', padding=dp(14), spacing=dp(8))
-        # 历史详情标题不带版本号; 版本仍保留在记录字段中供追溯。
-        title_lbl = self._fit_line(Label(text='快速测试详情', bold=True, halign='center',
-                                         color=hex_rgb(COL_TEXT) + (1,),
-                                         size_hint_y=None, height=dp(28)), 20)
-        content.add_widget(title_lbl)
-        body = Label(text=_bench_score_text(r), markup=True, font_size='14sp', halign='left',
-                     valign='top', color=hex_rgb(COL_TEXT) + (1,), size_hint_y=None)
-        self._auto_h(body, dp(190), dp(6))
+        content = BoxLayout(orientation="vertical")
+        body = self._quick_body(r, history=True)
         content.add_widget(body)
-        # ⚠️⚠️ 下面那块**灰色字**就是**诊断块**(采样窗口 / 卡顿帧 / 慢帧 / 慢帧分布 / 最慢一帧)
-        #    —— 它原来**只在跑完那一刻的面板上**(现场是**独立的一个灰标签**), 而记录里没存
-        #    ⇒ 详情弹窗就缺了。现在记录里存了 `diag`, 这里**照现场同样的样式**再加一个灰标签。
-        #    ⚠️ 老记录没有 `diag` ⇒ 这段是空串 ⇒ **那个标签整个不 add**(不印空壳, 不留空白)。
-        _diag_txt = self._bench_low_summary_text(r.get('diag') or {})
-        if _diag_txt:
-            diag_lbl = Label(text=_diag_txt, font_size='14sp', halign='left', valign='top',
-                             color=hex_rgb(COL_SUB) + (1,), size_hint_y=None, height=dp(110))
-            self._auto_h(diag_lbl, dp(0), dp(0))
-            content.add_widget(diag_lbl)
         # ⚠️ **不存任何逐帧数据**(省掉 100 条 × 数千个数): 原始采样 `_render_gaps_ms` 就在
         #    内存里, 只有它还在、而且这条记录就是**刚跑的那一次**时才给按钮。
         #    ⚠️ 判据是 `r is self.bench_history[-1]` **且** `_render_gaps_ms` 非空:
@@ -4971,25 +4868,25 @@ class BenchMixin(object):
         _btns.add_widget(close_btn)
         content.add_widget(_btns)
         _vw, _vh = self._veq()
-        popup = RotPopup(title='', content=content, size_hint=(None, None),
+        popup = RotPopup(title='快速测试详情', content=content, size_hint=(None, None),
                          width=0.90 * _vw, height=0.66 * _vh,
                          auto_dismiss=True, separator_height=0)
         close_btn.bind(on_release=popup.dismiss)
-        popup.open()
-        self._popup_fit_content(popup, content)
+        return open_result(popup, body, _btns)
 
     def _show_bench_history(self):
         records=list(reversed(self.bench_history[-100:]))
         def cells(record):
             fps,low=record.get("render_fps"),record.get("render_1low")
-            fps_text="—" if fps is None or low is None else "%.1f/%.1f" % (float(fps),float(low))
+            fps_text="\n".join('—' if v is None else '%.1f' % v for v in (fps, low))
             mad=record.get("phys_mad")
-            score="%d/—" % record.get("phys_fps",0) if mad is None else "%d/%.1f%%" % (record.get("phys_fps",0),float(mad))
+            score="%s\n%s" % (record.get('phys_fps', '—'), '—' if mad is None else '%.2f%%' % mad)
             return _hist_stamp(record.get("time")),fps_text,score
         return self._show_history_table("快速测试历史",_HIST_COLS,records,cells,
             self._show_bench_detail,self._clear_bench_history,
-            "平均分：物理引擎每秒模拟步数的平均值\n平均差系数：平均差 ÷ 平均值，越小越稳",
-            "暂无快速测试记录\n\n在性能测试菜单中选择「开始快速测试」")
+            "平均帧率和1% Low的单位为帧/秒\n平均分的单位为步/秒，平均差系数越小越稳",
+            "暂无快速测试记录\n\n在性能测试菜单中选择「开始快速测试」",
+            primary=2, paired=True)
 
     def _clear_bench_history(self):
         """清空「快速测试历史」——**不可逆, 所以必须先过一道确认**。
@@ -5004,7 +4901,7 @@ class BenchMixin(object):
         content = BoxLayout(orientation='vertical', padding=dp(16), spacing=dp(10))
         ttl = self._fit_line(Label(text='清空快速测试历史', bold=True, halign='center',
                                    color=hex_rgb(COL_TEXT) + (1,),
-                                   size_hint_y=None, height=dp(28)), 19)
+                                   size_hint_y=None, height=max(dp(28), sp(30))), 19)
         content.add_widget(ttl)
         # ⚠️⚠️ **正文里绝不能出现 markdown 星号** —— Kivy 的 Label 不认 markdown,
         #    `**3**` 会在屏幕上**原样显示成 `**3**`**。

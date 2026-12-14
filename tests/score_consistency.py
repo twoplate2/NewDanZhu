@@ -88,7 +88,10 @@ def main():
         record = run('每帧', flags)
         assert record['ppw'] is None and '每W跑分：' not in shown()
         assert '不计算每W跑分' in shown()
-        assert '每W跑分：' not in root._hp_result_text(dict(record, ppw=9999))
+        click('关闭')
+        root._show_hp_detail(dict(record, ppw=9999))
+        pump()
+        assert '每W跑分：' not in shown() and '不计算每W跑分' in shown()
         click('关闭')
     print('PASS: raw power, curve switching, back navigation, history, export and charging')
 

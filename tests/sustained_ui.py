@@ -29,11 +29,12 @@ def main():
 
     def check_result():
         widgets = list(popup().content.walk())
-        body, = [w.text for w in widgets if '连续高压测试' in getattr(w, 'text', '')]
-        for expected in ('第5至355秒，共350秒', '第5至15秒平均 12000 步/秒',
-                         '第345至355秒平均 10800 步/秒', '下降 10.0%', '最低 10800，平均 11966',
-                         '每10秒平均成绩（35组，步/秒）'):
-            assert expected in body, body
+        body = [w.text for w in widgets if getattr(w, 'text', '')]
+        for expected in ('连续高压测试 360 秒', '第5至355秒，共350秒', '第5至15秒平均',
+                         '12000 步/秒', '第345至355秒平均', '10800 步/秒', '下降 10.0%',
+                         '最低成绩', '11966', '每10秒平均成绩', '35组 · 步/秒'):
+            assert expected in body, (expected, body)
+        assert body.count('12000') == 34 and body.count('10800') == 1
         assert '14217' not in body and '12685' not in body
         click('成绩曲线')
         curve, = [w for w in popup().content.walk() if isinstance(w, SpeedCurve)]
@@ -76,8 +77,12 @@ def main():
     pump()
     check_result()
     legacy = dict(windows=[14217, 12685], first=14217, last=12685, min=12685, decay=10.8, sec=360)
-    assert '旧版统计' in root._hp_result_text(legacy)
-    assert '首 14217' in root._hp_result_text(legacy)
+    root._show_hp_detail(legacy)
+    pump()
+    legacy_text = [getattr(w, 'text', '') for w in popup().content.walk()]
+    assert '旧版统计' in legacy_text and '首' in legacy_text and '14217 步/秒' in legacy_text
+    assert '成绩曲线' not in legacy_text
+    click('关闭')
     print('PASS: score, 35 plotted points, full raw history, no raw controls, historical detail')
 
 
