@@ -55,7 +55,7 @@ from ..config import (COL_BALL, COL_BTN, COL_BTN_OFF, COL_DARKRED, COL_DIV,
                       FPS_CAP_DEFAULT, FPS_CAP_OPTIONS, REPLAY_BAKE_MAX_SEC,
                       _FPS_USER_CAP, hex_rgb)
 from ..platform.boot import _BOOT_T0, _boot_log
-from ..platform.device import _apply_fps_cap, _vibrate, _vibrate_double
+from ..platform.device import _apply_fps_cap, check_refresh_on_charge, _vibrate, _vibrate_double
 # ⚠️ 帧计时账本(`_FRAME_SELF` / `_FRAME_CALLS` / `_SINCE_LAUNCH` / `_FRAME_END` /
 #    `_TEXUPD_ACTIVE`)的唯一定义点在 `ui/text.py` —— 另建一份不会报错, 只会让跑分面板
 #    那几栏**静默失效**。`_restyle_buttons` / `_set_controls_enabled` / `_reflow_row_budget`
@@ -483,7 +483,7 @@ class PlayMixin(object):
             elif kind == "ui_tick":
                 # ⚠️ **`dt` 必须传**(2026-09-27 照老版 `bd6b787`): 它是 `tick_draw` 里
                 #    所有逐帧积分的唯一时间源, 不传就退回 `FIXED_DT` ⇒ 那些动画的速度
-                #    又被帧率乘一遍(165Hz 上快 2.75 倍)。见 `_spring_step` / `_squash_step`。
+                #    又被帧率乘一遍(165Hz 上快 2.75 倍)。见 `_spring_step`。
                 #    ⚠️ 输入同拍转发那条路(`_act` / `root.py`)确实拿不到 dt, 它传 None
                 #    ⇒ 退回 `FIXED_DT`, 与老版同址行为一致。
                 self.game_area.tick_draw(dt)
@@ -549,9 +549,8 @@ class PlayMixin(object):
                 # 都已经是**独立事件**(lamp / pulse_slot / big_result / ...), 这里无事可做。
                 pass
             elif kind == "state":
-                # 状态迁移本身没有 UI 动作: 界面差异全走 controls / restyle_buttons /
-                # fire_color 那几条(老版 `_frame` 的 state 分支里也没有"切状态就改控件")。
-                pass
+                if ev.data['to'] == 'charging' and platform == 'android':
+                    check_refresh_on_charge()
             elif kind == "easter_popup":
                 # 弹窗由构造时注入的 `on_easter_popup`(=`self._show_easter_popup`)直接画出来
                 # (见 `Game.show_easter_popup`)。这里再画一次 = 叠两个模态窗。

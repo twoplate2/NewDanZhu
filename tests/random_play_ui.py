@@ -122,6 +122,10 @@ def main():
             assert frozen==(root._playtest_label.text,root._playtest_sensor.text)
             assert writes and all('random_play_sandbox' in p for p in writes)
             root._stop_playtest()
+            motion = record.document()['board_motion']
+            assert motion['intervals'] > 100 and motion['repeats'] < .01*motion['intervals'], motion
+            assert 118 < motion['changes_per_s'] <= 120.01, motion
+            assert record.settings['ball_motion'] == 'completed_substeps_v1'
             renderers=record.settings['cup_renderer_builds']
             assert renderers['mesh']>0 and renderers['ready'],renderers
             assert renderers['fallback_error'] is None,renderers

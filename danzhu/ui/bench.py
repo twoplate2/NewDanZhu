@@ -989,6 +989,7 @@ class BenchMixin(object):
 
     def _restore_bench_menu(self, *_):
         """仅恢复从菜单进入的测试；普通弹窗、独立测试入口不强行弹菜单。"""
+        self._bench_menu_on_resume = False
         if getattr(self, "_bench_menu_return", False):
             self._bench_menu_return = False
             self._show_bench_menu()
@@ -1822,6 +1823,7 @@ class BenchMixin(object):
                       runtime={"kivy": kivy.__version__, "sdl": "unavailable", "p4a": "unavailable"},
                       settings={"kivy_cap": getattr(Clock, "_max_fps", None),
                                 "launch_extrapolation": self.game.launch_extrapolation,
+                                "ball_motion": "completed_substeps_v1",
                                 "cpu_pinned": mode == "fixed_five" and getattr(self, "_low_pin_cpu", True),
                                 "actual_display_hz": _screen_hz() or "unavailable"}))
         self._low_capture = self.game._low_capture = ACTIVE[0] = capture
@@ -1858,7 +1860,7 @@ class BenchMixin(object):
                 evt.cancel()
                 setattr(self, name, None)
 
-    def _low_restore_fixed(self):
+    def _low_restore_fixed(self, reason=None):
         evt = getattr(self, "_auto_evt", None)
         if evt is not None:
             evt.cancel()
@@ -1889,12 +1891,20 @@ class BenchMixin(object):
         self._prog_stop()
         _set_keep_awake(False)
         self._act(self.game._controls, True)
+        # 此路径没有结果窗，不能指望结果窗的关闭事件恢复菜单。
+        if getattr(self, '_bench_menu_return', False):
+            if reason == 'paused':
+                self._bench_menu_on_resume = True
+            else:
+                self._restore_bench_menu()
 
     def _low_interrupt(self, reason):
+        if reason == 'stopped':
+            self._bench_menu_return = self._bench_menu_on_resume = False
         capture = getattr(self, "_low_capture", None)
         if capture is None or not capture.active:
             if self.game._bench_running and not getattr(self, "_phys_started", False):
-                self._low_restore_fixed()
+                self._low_restore_fixed(reason)
             return
         self._low_freeze(reason)
         Window.unbind(on_flip=self._on_flip)
@@ -1908,7 +1918,7 @@ class BenchMixin(object):
             fx.tick()
             self.game._anim_pending = False
             self.game.park_ball(reroll=False)
-            self._low_restore_fixed()
+            self._low_restore_fixed(reason)
             self._status_message("采样无效：" + reason,important=True)
         else:
             _TEXUPD_ACTIVE[0] = False

@@ -11,6 +11,30 @@ from danzhu.bench.playtest import PlaytestRecord, format_report
 
 
 class ReportTests(unittest.TestCase):
+    def test_board_motion_does_not_count_launch_or_time_between_shots(self):
+        t = [0.]
+        record = PlaytestRecord(clock=lambda: t[0])
+        record.settings.update(display_hz=165, display_request_start=dict(
+            target_fps=165, surface='submitted', window='mode'))
+        for _ in range(2):
+            record.flip(2)
+            t[0] += .5
+            for i in range(166):
+                record.flip(2, board_center=(i*60//165, 100))
+                t[0] += 1/165
+            record.flip(4)
+            t[0] += 1.
+        record.stop()
+        doc = record.document()
+        stats = doc['board_motion']
+        self.assertEqual(stats['intervals'], 330)
+        self.assertEqual(stats['repeats'], 210)
+        self.assertAlmostEqual(stats['changes_per_s'], 60)
+        report = format_report(doc)
+        self.assertIn('每秒改变 60.000 次', report)
+        self.assertIn('Surface 请求已提交', report)
+        self.assertNotIn('画布球心', format_report({}))
+
     def test_launch_display_mode_is_explicit_and_old_reports_are_unknown(self):
         for settings, expected in (({'launch_extrapolation':True}, '发射段外推'),
                                    ({'launch_extrapolation':False}, '原始显示'),

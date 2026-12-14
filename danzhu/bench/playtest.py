@@ -35,17 +35,24 @@ class PlaytestRecord:
         self.low01_groups=[]
         self._low01_pending=[]
         self._low01_end=10.
+        self._board_center = None
+        self._board_intervals = self._board_moves = 0
+        self._board_ms = 0.
 
     def frame(self, ms):
         self.wall_ms += ms
 
-    def flip(self, phase, diagnostic=None):
+    def flip(self, phase, diagnostic=None, board_center=None):
         now = self.clock()
         if not self.active:
             return False
         if self.previous is not None:
             interval = (now-self.previous)*1000
             if interval > 0:
+                if self._board_center is not None and board_center is not None:
+                    self._board_intervals += 1
+                    self._board_ms += interval
+                    self._board_moves += int(self._board_center != board_center)
                 self.frames.extend((now-self.started, interval, self.wall_ms, phase))
                 self.diagnostics.append(len(self.frames)//4-1,now-self.started,interval,phase,
                                         dict(diagnostic or {},frame_wall_ms=self.wall_ms))
@@ -59,6 +66,7 @@ class PlaytestRecord:
                 self.recent.append((now, interval))
                 while self.recent and self.recent[0][0] < now-10:
                     self.recent.popleft()
+        self._board_center = board_center
         self.previous, self.wall_ms = now, 0.
         self.duration_s = now-self.started
         return self.duration_s < 6000
@@ -201,6 +209,10 @@ class PlaytestRecord:
                 interval_ms=self.frames[index*4+1],equivalent_fps=1000/self.frames[index*4+1],
                 phase=int(self.frames[index*4+3])) if index is not None else None)
         return dict(schema='danzhu.random_play.v2', mode='random_real_play',
+                    board_motion=dict(intervals=self._board_intervals, changes=self._board_moves,
+                        duration_ms=self._board_ms,
+                        changes_per_s=1000*self._board_moves/self._board_ms if self._board_ms else None,
+                        repeats=self._board_intervals-self._board_moves),
                     timing_source='on_flip_application_pre_submit', present_source='unavailable',
                     reason=self.reason, metrics=self.metrics(full=True),
                     duration_s=self.duration_s, settings=dict(self.settings), live=dict(self.live),
@@ -256,6 +268,21 @@ def format_report(document):
             renderer['mesh'],renderer['rectangles'],renderer['ready'],renderer.get('fallback_error') or '无'))
     lines.insert(-2,memory_line)
     lines.insert(-2,'内存口径：进程驻留内存，含共享页；非独占PSS或完整GPU用量。1MB=1000000字节，仅发射间隔采样，最高值非瞬时峰值。')
+    motion_stats = document.get('board_motion') or {}
+    if settings.get('ball_motion') == 'completed_substeps_v1':
+        lines.insert(2, '盘面弹珠按实际帧间隔从最近一个物理步的碰撞子步轨迹取样')
+    if motion_stats.get('intervals'):
+        lines.insert(3, '入场后飞行期间，画布球心每秒改变 %s 次，%d 次相邻提交中位置相同 %d 次（应用侧）' % (
+            number(motion_stats.get('changes_per_s')), motion_stats['intervals'], motion_stats['repeats']))
+    states = dict(submitted='已提交', not_ready='尚未就绪', failed='调用失败', unsupported='系统不支持',
+                  unavailable='不可用', pending='等待提交', mode='指定显示模式', rate='指定刷新率', auto='系统选择')
+    for key, label in (('end', '结束'), ('start', '开始')):
+        req = settings.get('display_request_' + key) or {}
+        if req:
+            lines.insert(3, '测试%s时屏幕 %s Hz，应用目标 %s FPS，Surface 请求%s，窗口偏好为%s' % (
+                label, number(settings.get('display_hz' if key == 'start' else 'display_hz_end')),
+                number(req.get('target_fps')), states.get(req.get('surface'), '未记录'),
+                states.get(req.get('window'), '未记录')))
     for phase,row in sorted(document.get('low_1pct_by_phase',{}).items(),key=lambda item:int(item[0])):
         lines.append('%s：最慢1%% %d帧；最慢0.1%% %d帧；共%d帧'%(phases[int(phase)],row['slowest_1pct_frames'],row.get('slowest_0_1pct_frames',0),row['frames']))
     for key,label in (('gameplay','游戏阶段最差单帧'),('test_gap','测试间隔最差单帧')):

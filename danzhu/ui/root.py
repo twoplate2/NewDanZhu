@@ -41,7 +41,7 @@ from kivy.uix.boxlayout import BoxLayout
 
 from ..audio.bus import Sfx
 from .. import config as _cfg
-from ..config import FRAME_TICK_DT, _GLYPH_FONT
+from ..config import _GLYPH_FONT
 from ..game import Game
 from ..platform import device as _dev
 from .ui_base import UiMixin
@@ -157,7 +157,8 @@ class RootWidget(PlaytestMixin, BenchMixin, PlayMixin, UiMixin, BoxLayout):
         # ⇒ 判据要取「**稳定 A 的比例**」和「A 组的分数」, **不能取"按中位分类的比例"**。
         self._cpu_policy.prefer_fast = self.game.prefer_fast_cores
         self._cpu_policy_event = Clock.schedule_once(lambda dt: self._cpu_policy.apply(), .1)
-        Clock.schedule_interval(self._frame_timed, FRAME_TICK_DT)
+        # 一次 Kivy 帧调用一次，让较短的相邻帧也能更新球心。上限和垂直同步由平台层管理。
+        Clock.schedule_interval(self._frame_timed, 0)
         self._round_end_prepare_event=Clock.schedule_once(self._prepare_round_end,.1)
         # 中奖杯的球纹理/球堆预热: 分帧摊在启动后做, 别等中奖那一刻现算(低端机单档
         # d=128 纯 Python 合成要 100~200ms, 一次做完就是几个长帧, 而这动画的全部意义

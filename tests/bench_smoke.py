@@ -79,7 +79,7 @@ class _FakeTime(object):
         return _t.localtime(*a)
 
 
-def _boot():
+def _boot(keep_frame=False):
     from kivy.clock import Clock
     from kivy.core.window import Window
 
@@ -115,7 +115,8 @@ def _boot():
     app.build()
     root = app.rootw
     Window.size = (540, 960)
-    Clock.unschedule(root._frame_timed)
+    if not keep_frame:
+        Clock.unschedule(root._frame_timed)
     # 音效关掉: 这条探的是 UI 链, 不是音频(音频有 `audio_gates.py` 那 11 条)
     root.sfx.enabled = False
     return root, ft, Clock

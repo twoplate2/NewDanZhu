@@ -67,6 +67,7 @@ from .config import (
 )
 from .config import COL_FIRE, COL_FIRE_HOT, COL_GREEN
 from .geo import build_geo
+from .fx.ball_motion import BallMotion
 from .physics import (
     Ball, advance_flight, advance_misfire, clamp, launch_ball, launch_misfire, power_u,
 )
@@ -347,6 +348,7 @@ class Game(object):
         self.target_slot = 0
         self.target_x = PLUNGER_X
         self.ball = None
+        self.ball_motion = None
         self._controls_enabled = True
 
         # 揭晓合流(中奖): 大字/余额/语音 全部推迟到"最后一颗球落定"那一刻一起给。
@@ -577,7 +579,7 @@ class Game(object):
             tick_amp = {}
             while self._accumulator >= FIXED_DT:
                 self._accumulator -= FIXED_DT
-                landed = advance_flight(b, self.geo)
+                landed = advance_flight(b, self.geo, self.ball_motion)
                 # 逐物理帧消费事件: 汇总给音效(残留位会让撞钉计数虚高, 实测 35% 偏差)
                 if b.events:
                     tick_ev |= b.events
@@ -646,6 +648,8 @@ class Game(object):
                 self._settle_slot = i
                 self.landed_at = self.now
                 self._set_state("landing")
+                if self.ball_motion is not None:
+                    self.ball_motion.offset = self._accumulator
                 self._accumulator = 0.0
                 self._landing_primed = True   # 首帧补初速, 之后交给物理
                 # 回弹改**纯竖直**(用户定稿): 第一次触地就把横向速度清零。
@@ -667,6 +671,8 @@ class Game(object):
             while self._accumulator >= FIXED_DT:
                 self._accumulator -= FIXED_DT
                 self._misfire_frames += 1     # 每物理步 +1(与飞行分支/selftest 同构, 防刷新率漂移)
+                if self.ball_motion is not None:
+                    self.ball_motion.begin(self.ball)
                 if advance_misfire(self.ball) or self._misfire_frames > MISFIRE_MAX_FRAMES:
                     self.ball.x = PLUNGER_X
                     self.ball.y = PLUNGER_Y
@@ -675,6 +681,8 @@ class Game(object):
                     self._snd("bounce", 0.55)
                     self.park_ball(reroll=False)
                     break
+                if self.ball_motion is not None:
+                    self.ball_motion.linear_step(self.ball)
         elif self.state == "landing":
             b = self.ball
             if self._landing_primed:
@@ -688,6 +696,8 @@ class Game(object):
             floor_y = FLOOR - BALL_R
             while self._accumulator >= FIXED_DT:
                 self._accumulator -= FIXED_DT
+                if self.ball_motion is not None:
+                    self.ball_motion.begin(b)
                 b.vx += (self.land_target_x - b.x) * LAND_K * FIXED_DT
                 b.vx *= LAND_DAMP
                 b.vx = clamp(b.vx, -ALIGN_VX_MAX, ALIGN_VX_MAX)
@@ -704,6 +714,8 @@ class Game(object):
                             # ⚠️ 顶到上限时**也要随机**(取 JITTER 的下半段): 否则所有"落得快"
                             #   的球都停在同一个 24.2px, 一眼看出是套路。
                             b.vy = -LAND_BOUNCE_MAX_VY * random.uniform(LAND_BOUNCE_JITTER[0], 1.0)
+                if self.ball_motion is not None:
+                    self.ball_motion.linear_step(b)
             if (abs(b.x - self.land_target_x) < SLOT_W * 0.45 and abs(b.vy) < 10.0
                     and b.y >= floor_y - 0.5):
                 b.vx = 0.0
@@ -809,6 +821,7 @@ class Game(object):
             # 哑火: 球照样弹出去, 只是升不过隔墙顶 -> 掉回柱塞。不扣弹珠、不计一局、不换盘面
             frozen_power = self.power  # 在清零前保存, 用于音量/震动分级
             self.ball = launch_misfire(self.power)
+            self.ball_motion = BallMotion(self.ball)
             self._set_state("misfire")
             self._accumulator = 0.0
             self.power = 0.0                  # 哑火后清除蓄力显示
@@ -834,6 +847,7 @@ class Game(object):
         self.geo["deflectors"] = [(x1, y1 + arc_dy, x2, y2 + arc_dy)
                                   for (x1, y1, x2, y2) in self._base_deflectors]
         self.ball = launch_ball(frozen_power, rng=_brng)
+        self.ball_motion = BallMotion(self.ball)
         self._settled = False                 # 新发射重置结算标记(结算延迟到回弹后)
         self._easter_egg = False              # 新发射重置彩蛋标记(球落回竖井才置 True)
         # 防御性重置: 正常路径下 launch() 只在 state=ready 时可达, 而 _easter_hold 期间
@@ -1105,6 +1119,7 @@ class Game(object):
             self._emit("update_slots")
         else:
             self._emit("lamps_off")
+        self.ball_motion = None
         self.ball = Ball(x=PLUNGER_X, y=PLUNGER_Y, vx=0.0, vy=0.0,
                          item=None, born=self.now, events=0, amp={},
                          misfire=False)
@@ -1411,6 +1426,7 @@ class Game(object):
         self._emit("reflow_row_budget")
 
     def reset_balance(self, notify=True):
+        self.ball_motion = None
         self._balance_release_at=None
         self._stats_release_at=None
         self._lose_stats_pending=False

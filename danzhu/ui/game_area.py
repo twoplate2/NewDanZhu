@@ -18,9 +18,9 @@ from ..config import (BALL_R, BALL_VIEW, BALL_VIS_R, CH, COL_BUMPER, COL_CANVAS,
                       COL_FIRE, COL_LAMP_OFF, COL_LANE, COL_METER, COL_PEG,
                       COL_WALL, CW, FIELD_L, FIXED_DT, FLOOR, FLOOR_VIEW_Y, LANE_L,
                       MISFIRE_POWER, NUM_SLOTS, PEG_R, PLUNGER_Y, RIGHT_INNER,
-                      SLOT_TOP, SLOT_W, SPRING_TICK_DT, hex_rgb, _spring_step, _squash_step)
+                      SLOT_TOP, SLOT_W, SPRING_TICK_DT, SUBSTEPS, hex_rgb, _spring_step, _squash_step)
 from ..physics import power_u
-from ..fx.launch_motion import launch_draw_position
+from ..fx.ball_motion import ball_draw_pose
 # ⚠️ `_brk_add` 的家在 `ui/text.py`(帧剖析的写入口都在那边) —— 从 platform 拿会 ImportError,
 #    因为那边已经把它让出去了(拆分时两边各建了一份, 是静默分叉)。
 from .text import _brk_add
@@ -60,6 +60,8 @@ class GameArea(FloatLayout):
         self._peg_ellipses = {}
         self._peg_flash = {}
         self._ball_e = None
+        self._draw_motion = None
+        self._last_impact = None
         self._meter_fill = None
         self._meter_col = None
         self._spring_bars = []
@@ -468,13 +470,36 @@ class GameArea(FloatLayout):
             self._spring_bar_col.rgb = color
             self._spring_color_key = color
 
+    def _impact_scale(self, game, now):
+        """与绘制轨迹同时到达接触点。重复绘制同一时刻不重复闪钉或推进形变。"""
+        motion = getattr(game, 'ball_motion', None)
+        if motion is not self._draw_motion:
+            self._draw_motion = motion
+            self._last_impact = None
+        if motion is None or motion.ball is not game.ball or game.state not in ('flying', 'landing'):
+            return 1.
+        at = motion.start + motion.phase(game._accumulator)
+        while motion.contacts and motion.contacts[0][0] <= at:
+            tick, peg, scale = motion.contacts.popleft()
+            if peg in self._peg_cols:
+                self._peg_flash[peg] = now - (at - tick) * FIXED_DT / SUBSTEPS
+            self._last_impact = tick, scale
+        if self._last_impact is None:
+            return 1.
+        tick, scale = self._last_impact
+        scale = _squash_step(scale, (at - tick) * FIXED_DT / SUBSTEPS)
+        if scale >= .99:
+            self._last_impact = None
+            return 1.
+        return scale
+
     def tick_draw(self, dt=None):
         """每帧只更新动态元素(ball/meter/plunger) + 特效, 不重排 canvas。
 
         ⚠️ **`dt` 必须由调用方把真实帧间隔传进来**(2026-09-27 加, 照老版 `bd6b787`)。
            这是本函数里**所有"逐帧积分"的唯一时间源**: 早先这些积分硬编码 `FIXED_DT`,
            而本函数是「每**渲染帧**走一次」(不在物理累加器里) ⇒ 推进速度被帧率乘了一遍
-           (165Hz 上快 2.75 倍)。实测到的两处见 `_spring_step` / `_squash_step`。
+           (165Hz 上快 2.75 倍)。弹簧使用 dt，碰撞形变改用实际轨迹的接触时刻。
         ⚠️ 缺省 `None` ⇒ 退回 `FIXED_DT`。
            `_redraw()` 末尾那次调用(尺寸/位置变才跑)就是走这条路, 它不该按墙钟推进。
         """
@@ -490,29 +515,16 @@ class GameArea(FloatLayout):
         _t_ball = time.perf_counter()
         b = g.ball
         if b is not None:
-            draw_x, draw_y = launch_draw_position(g)
+            draw_x, draw_y, spin = ball_draw_pose(g)
             br = BALL_R * BALL_VIEW
             bs = 2 * br * self._s
-            # 受击压扁: 沿法线缩、切向胀, 渐回正圆
-            sq = getattr(b, "squash", 1.0)
-            if sq < 0.99:
-                # ⚠️ 恢复量走 `_squash_step(…, dt)`, 不是"每帧 ×0.5" —— 后者同样被帧率乘过
-                #    (老版注释里那句"2~3帧≈50ms"是按 60Hz 算的)。
-                b.squash = _squash_step(sq, dt)
-                if b.squash > 0.99:
-                    b.squash = 1.0
-                sq = b.squash
-            self._ball_e.pos = (self._ox + (draw_x - br) * self._s + bs * (1 - sq) * 0.5,
-                                self._oyt - (draw_y + br) * self._s + bs * (1 - sq) * 0.5)
-            self._ball_e.size = (bs * (2 - sq), bs * sq)
-            # 球自转(spin 是碰钉切向速度积分)
-            self._ball_rot.angle = math.degrees(getattr(b, "spin", 0.0) % (2.0 * math.pi))
-            self._ball_rot.origin = (self._ox + draw_x * self._s, self._oyt - draw_y * self._s)
-            # ⚠️ 消费物理层的 peg_flash 信号后**必须清空**, 否则同一颗钉会反复重新点亮。
-            pf = getattr(b, "peg_flash", None)
-            if pf is not None and pf in self._peg_cols:
-                self._peg_flash[pf] = now
-                b.peg_flash = None
+            sq = self._impact_scale(g, now)
+            cx, cy = self._ox + draw_x * self._s, self._oyt - draw_y * self._s
+            w, h = bs * (2 - sq), bs * sq
+            self._ball_e.pos = (cx - w * .5, cy - h * .5)
+            self._ball_e.size = (w, h)
+            self._ball_rot.angle = math.degrees(spin % math.tau)
+            self._ball_rot.origin = (cx, cy)
         _brk_add("板·球", _t_ball)
         _t_peg = time.perf_counter()
         # 钉子高亮动画: 60ms 电光金 + 240ms 渐回原色 + 半径微扩 1.2x
@@ -527,6 +539,7 @@ class GameArea(FloatLayout):
                 col.rgb = hex_rgb(COL_PEG)
                 if e is not None:
                     r = PEG_R * self._s
+                    e.pos = (self._px(px) - r, self._py(py) - r)
                     e.size = (2 * r, 2 * r)
                 del self._peg_flash[(px, py)]
             else:
@@ -539,9 +552,10 @@ class GameArea(FloatLayout):
                     col.rgb = (flash[0] + (base[0] - flash[0]) * f,
                                flash[1] + (base[1] - flash[1]) * f,
                                flash[2] + (base[2] - flash[2]) * f)
-                scale = 1.0 if elapsed < 0.06 else (1.2 - 0.2 * (elapsed - 0.06) / 0.24)
+                scale = 1.0 + 0.2 * elapsed / 0.06 if elapsed < 0.06 else (1.2 - 0.2 * (elapsed - 0.06) / 0.24)
                 if e is not None:
                     r = PEG_R * self._s * scale
+                    e.pos = (self._px(px) - r, self._py(py) - r)
                     e.size = (2 * r, 2 * r)
         _brk_add("板·钉闪", _t_peg)
         if g.power > 0.01:

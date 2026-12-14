@@ -52,6 +52,7 @@ def _mark(b, bit, sp):
 
 
 def _collide_pegs(b, rows):
+    contact = None
     rr = BALL_R + PEG_R
     rng = getattr(b, "_rng", None) or random    # 确定性: 预演/真发共享同一 rng
     for _row in rows:
@@ -117,9 +118,11 @@ def _collide_pegs(b, rows):
                     b.last_nx = njx; b.last_ny = njy      # 兜底滚落用
                     b.hit_peg = (px, py)
                     b.peg_flash = (px, py)                # 渲染高亮用
+                    contact = b.peg_flash
                     b.squash = 1.0 - 0.05 * clamp(vn / E_VREF, 0.0, 1.0)
                     b.squash_nx = njx; b.squash_ny = njy
                     b.spin += (b.vx * njy - b.vy * njx) * 0.02
+    return contact
 
 
 def _collide_rect(b, rx1, ry1, rx2, ry2, e, ev=0):
@@ -209,7 +212,7 @@ def _collide_arc(b, x1, y1, x2, y2, frame):
     _mark(b, EV_ARC, hit)
 
 
-def physics_step(b, geo, dt):
+def physics_step(b, geo, dt, motion=None):
     """推进一帧(拆 SUBSTEPS 子步)。落袋返回槽序号, 否则 None。"""
     sub = dt / SUBSTEPS
     for _ in range(SUBSTEPS):
@@ -237,7 +240,7 @@ def physics_step(b, geo, dt):
             if _yhi < b.y - _ARC_REACH or _ylo > b.y + _ARC_REACH:
                 continue
             _collide_arc(b, s[0], s[1], s[2], s[3], C._ARC_FRAME)
-        _collide_pegs(b, geo["peg_rows"])
+        contact = _collide_pegs(b, geo["peg_rows"])
         for d in geo["dividers"]:
             _ylo = d[1] if d[1] < d[3] else d[3]
             _yhi = d[3] if d[1] < d[3] else d[1]
@@ -249,8 +252,12 @@ def physics_step(b, geo, dt):
             #    清 vx 让"结算槽 == 落格槽"成为结构性不变量(调用方再推进也不改槽号)。
             b.y = FLOOR - BALL_R
             b.vx = 0.0
+            if motion is not None:
+                motion.record(b, contact)
             i = int((b.x - FIELD_L) / SLOT_W)
             return max(0, min(NUM_SLOTS - 1, i))
+        if motion is not None:
+            motion.record(b, contact)
     return None
 
 
@@ -333,7 +340,9 @@ def advance_misfire(b):
     return False
 
 
-def advance_flight(b, geo):
+def advance_flight(b, geo, motion=None):
     """推进一帧(GUI/自测共用): 弧面缓动帧计数 + 物理。落袋返回槽号, 否则 None。"""
     C._ARC_FRAME += 1                # 弧面缓动帧计数; frame 存在 config 里, 增量必须写回那里
-    return physics_step(b, geo, FIXED_DT)
+    if motion is not None:
+        motion.begin(b)
+    return physics_step(b, geo, FIXED_DT, motion)

@@ -103,6 +103,26 @@ def main():
             menu_only()
         print('PASS: quick/stress tests hide menu; result close restores it')
 
+        with patch.object(root, '_await_prebake'):
+            for reason in ('watchdog_timeout', 'launch_failed', 'buffer_overflow'):
+                click(menu_only(), '开始快速测试')
+                root._low_begin('fixed_five')
+                root._low_interrupt(reason)
+                assert not root.game._bench_running
+                menu_only()
+            click(menu_only(), '开始快速测试')
+            root._low_interrupt('paused')
+            assert not popups() and root._bench_menu_on_resume
+            from danzhu.ui.app import PlinkoApp
+            PlinkoApp.on_resume(SimpleNamespace(rootw=root))
+            menu_only()
+            click(menu_only(), '开始快速测试')
+            root._low_interrupt('stopped')
+            pump()
+            assert not popups() and not root._bench_menu_return and not root._bench_menu_on_resume
+            root._show_bench_menu()
+        print('PASS: interruption, pause/resume and stop clear the pending menu return')
+
         # 入口拒绝启动，也必须保留回到菜单的路径。
         root.game.state = 'flying'
         click(menu_only(), '开始帧率测试')

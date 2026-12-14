@@ -45,6 +45,10 @@ _ACT_CLS = [None]
 _SETTINGS_CLS = [None]
 _SDK_LEVEL = [None]
 _DISPLAY_APPLIER = [None]
+_SDL_ACTIVITY = [None]
+_DISPLAY_STATUS = [{}]  # UI 线程整份替换，仅记录请求结果，实际刷新率另行读取。
+_DISPLAY_CHECK = [None]
+_DISPLAY_PROBE_AT = [0.0]
 # 仅数值，不持有Activity/Window/Display/Mode的JNI对象。弹窗突发请求最多复用1秒。
 _DISPLAY_MODE_CACHE = [None]
 _DISPLAY_MODE_CACHE_SECONDS = 1.0
@@ -222,14 +226,10 @@ def _screen_hz():
 
 
 def _request_android_high_hz(reuse_modes=False):
-    """按"屏幕支持、Android 系统上限、用户档位"三者最小值请求显示模式。
-
-    `Window.setFrameRate(target)`(API 30+)告诉系统此窗口的期望节拍; `preferredDisplayModeId`
-    (API 23+)兼容旧系统, 并在自适应刷新率机器上给出明确的高刷模式偏好。两者都是**系统可以
-    拒绝**的请求: 省电模式、温控或用户强制 60Hz 时绕不过去。
-    """
+    """同分辨率优先高刷。返回显示请求值和应用上限，系统决定最终呈现。"""
     if platform != "android":
         return (0.0, float(min(FPS_CAP_PC, _fps_user_cap())))
+    _DISPLAY_STATUS[0] = dict(surface='unavailable', window='unavailable')
     try:
         from jnius import autoclass
         # ⚠️ 走 `_activity_cls()` 的缓存 —— 与 `_screen_hz` 同一个理由(autoclass 是毫秒级)。
@@ -256,8 +256,10 @@ def _request_android_high_hz(reuse_modes=False):
                           for m in display.getSupportedModes())
             if modes:
                 _DISPLAY_MODE_CACHE[0] = (key, now, modes)
-        same_size = [m for m in modes if m[1] == cw and m[2] == ch]
-        candidates = same_size or modes
+        candidates = [m for m in modes if m[1] == cw and m[2] == ch and m[3] > 1]
+        if not candidates:
+            # 模式表不完整时不切分辨率，也不能把 Kivy 上限写成 0（无限制）。
+            raise ValueError('no matching display mode')
 
         def hz(mode):
             return mode[3]
@@ -277,21 +279,60 @@ def _request_android_high_hz(reuse_modes=False):
         #    那一行「实际渲染」永远是最终判据, 不能拿这一行当"已经按住了"。
         if _BENCH_FPS_LOCK[0] > 0:
             target = min(target, float(_bench_fps_force_now()))
-        at_or_below = [m for m in candidates if hz(m) <= target + 0.5]
-        # 优先不超过三者共同上限的最高同分辨率模式；没有精确档位时宁可保守降档，
-        # 不绕过 Android 系统的峰值刷新率设定。
-        chosen = (max(at_or_below, key=hz) if at_or_below else
-                  min(candidates, key=hz) if candidates else None)
-        mode_id = chosen[0] if chosen is not None else 0
-        mode_hz = hz(chosen) if chosen is not None else 0.0
-        target = min(target, mode_hz) if mode_hz > 0.0 else target
         sdk = _SDK_LEVEL[0]
-        if sdk is None:sdk = _SDK_LEVEL[0] = int(autoclass("android.os.Build$VERSION").SDK_INT)
-        _display_applier()(window, mode_id, mode_hz, sdk)
-        return (mode_hz, target)
-    except Exception:
+        if sdk is None:
+            sdk = _SDK_LEVEL[0] = int(autoclass("android.os.Build$VERSION").SDK_INT)
+        # 例如只有 60/165 两档、用户设 144 时，保留 144 的应用目标。
+        # 不能把较低的 modeId 一并提交，否则会锁回 60。
+        closest = min(candidates, key=lambda m: abs(hz(m) - target))
+        if abs(hz(closest) - target) <= .5:
+            mode_id, requested = closest[0], hz(closest)
+            target = min(target, requested)
+        elif _BENCH_FPS_LOCK[0] or target < min(map(hz, candidates)):
+            mode_id, _, _, requested = min(candidates, key=hz)
+        else:
+            mode_id, requested = 0, target
+        _display_applier()(window, mode_id, requested, sdk, target)
+        return (requested, target)
+    except Exception as exc:
+        _DISPLAY_STATUS[0] = dict(surface='unavailable', window='unavailable', error=type(exc).__name__)
         _DISPLAY_MODE_CACHE[0] = None
         return (0.0, float(_fps_user_cap()))
+
+
+def display_request_status():
+    """只复制数字和状态，不把安卓对象带入测试记录。"""
+    return dict(_DISPLAY_STATUS[0])
+
+
+def _submit_display_request(win, mode_id, requested, sdk, target):
+    """Android UI 线程。SDL 在恢复前台和旋转时可能重建 Surface，不能缓存实例。"""
+    status = dict(request_hz=requested, target_fps=target, mode_id=mode_id,
+                  surface='unsupported', window='failed')
+    if sdk >= 30:
+        try:
+            if _SDL_ACTIVITY[0] is None:
+                from jnius import autoclass
+                _SDL_ACTIVITY[0] = autoclass('org.libsdl.app.SDLActivity')
+            surface = _SDL_ACTIVITY[0].getNativeSurface()
+            if surface is not None and surface.isValid():
+                # FRAME_RATE_COMPATIBILITY_DEFAULT = 0，游戏使用允许系统调整的两参数调用。
+                surface.setFrameRate(float(target), 0)
+                status['surface'] = 'submitted'
+            else:
+                status['surface'] = 'not_ready'
+        except Exception as exc:
+            status.update(surface='failed', surface_error=type(exc).__name__)
+    try:
+        attrs = win.getAttributes()
+        # modeId 优先于 preferredRefreshRate。切换策略时同时清掉上次的偏好。
+        attrs.preferredDisplayModeId = mode_id
+        attrs.preferredRefreshRate = float(requested) if not mode_id and sdk >= 34 else 0.0
+        win.setAttributes(attrs)
+        status['window'] = 'mode' if mode_id else ('rate' if sdk >= 34 else 'auto')
+    except Exception as exc:
+        status['window_error'] = type(exc).__name__
+    _DISPLAY_STATUS[0] = status
 
 
 def _display_applier():
@@ -306,18 +347,13 @@ def _display_applier():
             with lock:
                 batch=tuple(requests)
                 requests.clear()
-            for win,requested_mode_id,requested_hz,api_level in batch:
-                if api_level >= 30:
-                    try:win.setFrameRate(float(requested_hz))
-                    except Exception:pass
-                if requested_mode_id:
-                    try:
-                        attrs=win.getAttributes()
-                        attrs.preferredDisplayModeId=requested_mode_id
-                        win.setAttributes(attrs)
-                    except Exception:pass
-        def enqueue(win,mode,hz,sdk):
-            with lock:requests.append((win,mode,hz,sdk))
+            for request in batch:
+                _submit_display_request(*request)
+        def enqueue(win,mode,hz,sdk,target):
+            with lock:
+                requests.append((win,mode,hz,sdk,target))
+                _DISPLAY_STATUS[0] = dict(surface='pending', window='pending',
+                                          request_hz=hz, target_fps=target, mode_id=mode)
             drain_requests()
         _DISPLAY_APPLIER[0]=enqueue
     return _DISPLAY_APPLIER[0]
@@ -328,6 +364,48 @@ def _refresh_screen_hz(*_):
     hz = _screen_hz()
     if hz:
         _FPS_INFO[0] = float(hz)
+    return hz
+
+
+def _verify_display_request(*_):
+    """仅补一次未就绪或未升档的请求，系统拒绝也不会形成重试循环。"""
+    _DISPLAY_CHECK[0] = None
+    hz = _refresh_screen_hz()
+    if _BENCH_FPS_LOCK[0] or platform != 'android':
+        return
+    if (_DISPLAY_STATUS[0].get('surface') in ('not_ready', 'failed', 'unavailable')
+            or (hz and hz + .5 < _FPS_INFO[2])):
+        _apply_fps_cap(reuse_modes=True, retry=False)
+
+
+def cancel_display_check():
+    """切到后台或被新设置覆盖后，不再用上次请求触发重试。"""
+    event = _DISPLAY_CHECK[0]
+    _DISPLAY_CHECK[0] = None
+    if event is not None:
+        event.cancel()
+
+
+def check_refresh_on_charge():
+    """静止或节能后重新开始操作时核对一次。飞行和碰撞循环不调用 JNI。"""
+    if platform != 'android' or _BENCH_FPS_LOCK[0]:
+        return
+    now = time.monotonic()
+    if now < _DISPLAY_PROBE_AT[0]:
+        return
+    _DISPLAY_PROBE_AT[0] = now + 2.0
+    hz = _refresh_screen_hz()
+    # 上次峰值可能是在省电模式读到的，蓄力时允许恢复到面板及玩家档位。
+    cached = _DISPLAY_MODE_CACHE[0]
+    if cached:
+        (_, w, h), _, modes = cached
+        panel = max((m[3] for m in modes if m[1:3] == (w, h)), default=0.)
+    else:
+        panel = 0.
+    if (not hz or not panel or hz + .5 < _FPS_INFO[2]
+            or _FPS_INFO[1] + .5 < min(panel, _fps_user_cap())
+            or _DISPLAY_STATUS[0].get('surface') in ('not_ready', 'failed', 'unavailable')):
+        _apply_fps_cap()
 
 # ⚠️⚠️ **跑分/高压期间把帧率按到 10fps**(玩家 2026-09-15 定案)。
 #    **为什么需要**: 物理跑分跑在工作线程、分母是它自己的 `thread_time`, 按构造与刷新率无关,
@@ -372,7 +450,7 @@ def _bench_fps_lock_off(phys=False):
             pass
 
 
-def _apply_fps_cap(reuse_modes=False):
+def _apply_fps_cap(reuse_modes=False, retry=True):
     """重申实际上限；启动、恢复、设置和benchmark默认完整重查，弹窗可短时复用模式表。"""
     hz = _screen_hz()               # 只用于面板显示
     requested_hz, cap = _request_android_high_hz(reuse_modes=reuse_modes)
@@ -418,7 +496,9 @@ def _apply_fps_cap(reuse_modes=False):
         pass
     if platform == "android":
         try:
-            Clock.schedule_once(_refresh_screen_hz, 0.6)
+            cancel_display_check()
+            check = _verify_display_request if retry else _refresh_screen_hz
+            _DISPLAY_CHECK[0] = Clock.schedule_once(check, 0.6)
         except Exception:
             pass
     return cap

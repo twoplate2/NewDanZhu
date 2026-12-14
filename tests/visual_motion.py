@@ -1,5 +1,6 @@
 """弹簧动画和弹珠显示回归；不改弹珠碰撞尺寸。"""
 
+import math
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from danzhu.ui.game_area import GameArea
 from danzhu.ui import text as T
 from danzhu.game import Game
 from danzhu.fx.launch_motion import launch_draw_position
+from danzhu.fx.ball_motion import ball_draw_pose
 from kivy.graphics import Rectangle, RoundedRectangle
 
 
@@ -25,6 +27,37 @@ class Counted:
 
 
 class MotionTests(unittest.TestCase):
+    def test_peg_flash_squash_and_spin_follow_drawn_contact(self):
+        game = Game()
+        area = GameArea(SimpleNamespace(game=game))
+        area.size = (C.CW * 2, C.CH * 2)
+        area._redraw()
+        game.start_charge()
+        game.power = .85
+        game.launch()
+        peg = game.geo["pegs"][0]
+        b, motion = game.ball, game.ball_motion
+        b.x, b.y = peg[0], peg[1] - 18
+        motion.begin(b)
+        for n in range(6):
+            b.y += 1 if n < 3 else -1
+            if n == 2:
+                b.spin, b.squash = .8, .95
+            motion.record(b, peg if n == 2 else None)
+        for phase in (2., 3., 4., 4., 5.):
+            game._accumulator = phase * C.FIXED_DT / 6
+            area.tick_draw(1 / 165)
+            self.assertEqual(peg in area._peg_flash, phase >= 3.)
+            x, y, angle = ball_draw_pose(game)
+            self.assertAlmostEqual(area._ball_rot.angle, math.degrees(angle), places=4)
+            for i, expected in enumerate((area._px(x), area._py(y))):
+                self.assertAlmostEqual(area._ball_rot.origin[i], expected, places=3)
+                self.assertAlmostEqual(area._ball_e.pos[i]+area._ball_e.size[i]/2, expected, places=3)
+            if phase == 3.:
+                self.assertGreater(area._ball_e.size[0], area._ball_e.size[1])
+        self.assertEqual(len(motion.contacts), 0)
+        self.assertEqual((b.spin,b.squash), (.8,.95))
+
     def test_launch_extrapolation_moves_only_position_and_rotation_center(self):
         game = Game()
         area = GameArea(SimpleNamespace(game=game))

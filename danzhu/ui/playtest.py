@@ -24,7 +24,7 @@ from ..game import Game
 from ..config import MISFIRE_POWER, COL_BALL, COL_BTN, hex_rgb
 from ..platform.benchcpu import _live_power_snapshot
 from ..platform.memory import process_memory_snapshot
-from ..platform.device import _set_keep_awake, _screen_hz
+from ..platform.device import _set_keep_awake, _screen_hz, display_request_status
 from .text import _set_label_text, _hist_stamp, text_px
 from .widgets import _app_version
 from .number_cell import NumberCell
@@ -90,6 +90,7 @@ class PlaytestMixin:
         self._playtest_probe=PlayProbe()
         self._playtest.settings = dict(bet=simulation.bet, rtp=simulation.rtp_target,
                                       launch_extrapolation=simulation.launch_extrapolation,
+                                      ball_motion='completed_substeps_v1',
                                       fps_cap=simulation.fps_cap_setting, sensor_interval_s=None,
                                       sensor_policy='between_shots',ui_refresh_policy='between_shots',
                                       memory_metric='process_rss',memory_unit='MB_decimal',
@@ -114,6 +115,7 @@ class PlaytestMixin:
                                       low_0_1pct_window_s=10,low_0_1pct_rounding='ceil',
                                       low_0_1pct_aggregation='mean_and_minimum_of_complete_10s_groups',
                                       display_hz=_screen_hz(),kivy_cap=getattr(Clock,'_max_fps',None),
+                                      display_request_start=display_request_status(),
                                       random_power_range=[MISFIRE_POWER,1.0],
                                       diagnostic_probe='scoped_steps_thread_cpu_draw_swap_v2')
         self._playtest_rng = random.Random()
@@ -260,7 +262,10 @@ class PlaytestMixin:
         diagnostic['context']=dict(shot_id=len(record.events),state=self.game.state,
             cup_mode=self.game_area.win_fx.mode,
             ball=(ball.x,ball.y,ball.vx,ball.vy) if ball is not None else None)
-        if not record.flip(phase,diagnostic):
+        # 取实际画布旋转中心。排除发射通道、落袋、装杯，避免把静止界面算进重复率。
+        rotation = getattr(self.game_area, '_ball_rot', None)
+        center = tuple(rotation.origin[:2]) if phase == 2 and self.game._crossed and rotation is not None else None
+        if not record.flip(phase, diagnostic, board_center=center):
             self._stop_playtest('100_minutes')
         self._playtest_probe.step('记录器',time.perf_counter()-started)
 
@@ -371,6 +376,8 @@ class PlaytestMixin:
         self._playtest_probe.stop()
         self._playtest_worker.shutdown(wait=False,cancel_futures=True)
         record.settings["game_cpu_policy_end"] = self._cpu_policy.snapshot()
+        record.settings["display_request_end"] = display_request_status()
+        record.settings["display_hz_end"] = _screen_hz()
         record.stop(reason)
         if self._playtest_gap is not None:
             self._playtest_gap.update(end_s=record.duration_s,stage='interrupted')

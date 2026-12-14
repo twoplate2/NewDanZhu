@@ -21,7 +21,7 @@ from ..audio.bus import Sfx
 from .. import config as _cfg
 from ..config import COL_BG, hex_rgb
 from ..platform.boot import _boot_log
-from ..platform.device import (platform, _apply_fps_cap, _cfg_warm, _device_is_wide,
+from ..platform.device import (platform, _apply_fps_cap, cancel_display_check, _cfg_warm, _device_is_wide,
                                _guard_immersive_now, _guard_orient_now, _guard_post,
                                _guard_warm, _JNI_STAT, _SYSUI_MODE, _WAKE_MODE)
 from .root import RootWidget
@@ -281,6 +281,7 @@ class PlinkoApp(App):
 
     # ---- Android 生命周期 ----
     def on_pause(self):
+        cancel_display_check()
         self.rootw._stop_playtest('paused')
         self.rootw._low_interrupt("paused")
         self.rootw._cpu_policy.suspend()
@@ -306,6 +307,8 @@ class PlinkoApp(App):
                 pass
             self._apply_orientation()   # 回前台 SDL 会重报方向, 抢回话语权
             self._enter_immersive()     # 回前台系统栏复活, 重新隐藏
+        if getattr(self.rootw, '_bench_menu_on_resume', False):
+            self.rootw._restore_bench_menu()
         try:
             self.rootw.sfx.resume_out()
         except Exception:
@@ -313,6 +316,7 @@ class PlinkoApp(App):
         return True
 
     def on_stop(self):
+        cancel_display_check()
         if getattr(self.rootw,'_round_end_prepare_event',None) is not None:self.rootw._round_end_prepare_event.cancel()
         if getattr(self.rootw,'_round_end_view',None) is not None:self.rootw._round_end_view.dispose()
         self.rootw._close_playtest()
