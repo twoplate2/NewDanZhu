@@ -50,6 +50,11 @@ jobs:
           restore-keys: |
             buildozer-v4-${{ runner.os }}-
 
+      - name: 按当前音效配方生成独立 WAV 并测试加载回调
+        run: |
+          python -B tools/bake_sfx.py
+          python -B tests/soundgate_java.py
+
       - name: 剥掉开发期目录（否则会被 p4a 白打进 APK）
         # ⚠️⚠️ **这一步不能删。**
         #    `source.dir = .` 配 `source.include_exts = py,...`
@@ -80,6 +85,26 @@ jobs:
           yes | buildozer android debug
         env:
           BUILDOZER_WARN_ON_ROOT: "0"
+
+      - name: 核对 APK 中的音效清单、40 个音效与 61 条语音
+        run: |
+          python - <<'PY'
+          import io, tarfile, zipfile
+          from pathlib import Path
+          bank = list(Path('assets/sfx').glob('*.wav'))
+          voices = list(Path('voice').glob('*.wav'))
+          assert len(bank) == 40 and len(voices) == 61
+          required = [Path('assets/sfx/bank.sfx'), *bank, *voices]
+          for apk in Path('bin').glob('*.apk'):
+              with zipfile.ZipFile(apk) as archive:
+                  payload = io.BytesIO(archive.read('assets/private.tar'))
+              with tarfile.open(fileobj=payload) as packed:
+                  files = {m.name.lstrip('./'): m for m in packed if m.isfile()}
+                  for path in required:
+                      entry = files[path.as_posix()]
+                      assert packed.extractfile(entry).read() == path.read_bytes(), path
+              print(apk.name, 'audio OK')
+          PY
 
       - name: Show output
         run: ls -lh bin/ || true

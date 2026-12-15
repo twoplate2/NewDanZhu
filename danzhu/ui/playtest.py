@@ -5,7 +5,6 @@ import random
 import threading
 from ..platform.scheduling import BackgroundThread, reset_worker_affinity
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -16,7 +15,6 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
 
-from ..bench.playtest import PlaytestRecord, format_report
 from ..bench.playtest_probe import PlayProbe
 from ..bench.low_runtime import ACTIVE
 from ..game import Game
@@ -62,6 +60,8 @@ class PlaytestMixin:
         if self.game.state != 'ready' or fx.mode != 'idle':
             self._status_message('请在本次落珠结束后开始帧率测试')
             return
+        from concurrent.futures import ThreadPoolExecutor
+        from ..bench.playtest import PlaytestRecord
         directory = os.path.join(App.get_running_app().user_data_dir, 'random_play_sandbox')
         os.makedirs(directory, exist_ok=True)
         self._playtest_original = self.game
@@ -437,6 +437,7 @@ class PlaytestMixin:
         self._playtest_save_btn.disabled = True
         def save():
             try:
+                from ..bench.playtest import format_report
                 document = record.document()
                 document['version'] = _app_version()
                 document['summary'] = result

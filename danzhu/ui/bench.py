@@ -72,7 +72,6 @@ from .widgets import (FpsCurve, RotPopup, SpeedCurve, STAGE_ORDER, _app_version,
 #     `_PREBAKE_DONE` 是下标原地改的 list, from-import 没有这个问题。
 from .reports import (Results, open_result, divider, fit_phrases, wrap_text, wrap_live_text,
                       BLUE, MINT, GOLD, MUTED, CORAL, AMBER, RENDER_BAND, CPU_BAND)
-from ..bench.sustained import power_stats, score_windows
 from . import winfx
 from .winfx import _PREBAKE_DONE
 
@@ -423,6 +422,7 @@ class BenchMixin(object):
             Clock.schedule_once(self._wait_idle_then_hp, 0.5)
 
     def _run_hp_test(self):
+        from ..bench.sustained import power_stats, score_windows
         # ⚠️ 工作线程: 只写属性, **不碰界面**(界面只能在 Clock 回调里动)。
         # ⚠️ 频率采样线程**在锁核之前就起**(见 `_freq_sampler_start` 的 `win` 那段:
         #    新线程继承创建者的亲和性, 晚起会跟着被钉到性能核上、跟被测线程抢核)。
@@ -873,7 +873,7 @@ class BenchMixin(object):
            —— 那一刻实际落在什么时候是"220ms **向上取整到下一帧**", 而帧长随设备/负载变
            ⇒ **每局都不一样**, 拿常量算会系统性偏小。
         ⚠️ 两项都躲不掉, 所以取 max: ① **加载页地板**要"完整淡入", 与音频无关;
-           ② **烘焙收工** —— 冷启动必须先把音效现场合成出来(热启动则是读缓存, 很早)。
+           ② **音频准备完成** —— 包含校验与提交，资源损坏时还包括恢复本地缓存。
         ⚠️ **别**跟"总耗时 − 音效加载"混: 那个是烘焙线程自己的时长, 不含地板。
         ⚠️ 本函数算出来的东西**必须与"总耗时"同一个时钟**(都是启动时钟的绝对时刻),
            所以调用方把**实际摘页时刻**传进来, 这里 `min` 一手 ⇒ 恒有 总 ≥ 本值。
@@ -928,7 +928,7 @@ class BenchMixin(object):
             if sfx._no_audio_ms > 0:
                 field('首屏与音频准备完成', '启动后 %.0f ms' % sfx._no_audio_ms)
             body.rule()
-            # 原有 bake_ms 包含冷启动缓冲，只显示已有计时，不推算解码时长。
+            # 准备计时覆盖资源读取、校验和提交，异步解码可同时进行。
             field('音频准备耗时', '%.0f ms' % sfx.bake_ms)
             probe = sfx._ready_winner
             field('就绪检测超时' if probe == '超时' else '音频就绪检测',
@@ -1109,6 +1109,7 @@ class BenchMixin(object):
             # ② 再动音频状态
             import shutil
             shutil.rmtree(_sfx_cache_dir(), ignore_errors=True)   # 缓存整目录清掉 = 真·冷路径
+            sfx._retry_epoch += 1
             sfx.baked = False
             sfx._audio_ready = False
             sfx.cached = False
@@ -3695,7 +3696,9 @@ class BenchMixin(object):
             except Exception:
                 pass
             L.append("音频后端  %s" % getattr(sfx.out, "name", "静音"))
-            L.append("启动方式  %s启动   烘焙 %.0f ms"
+            if getattr(sfx, "bundled", False):
+                L.append("音效来源  内置独立 WAV")
+            L.append("启动方式  %s启动   音频准备 %.0f ms"
                      % ("热" if sfx.cached else "冷", sfx.bake_ms))
             L.append("音效加载  %.0f ms（上限 %.0f）"
                      % (sfx.ready_ms, sfx.SFX_READY_TIMEOUT * 1000.0))
@@ -4923,6 +4926,30 @@ class BenchMixin(object):
         self._popup_fit_content(popup, content)
 
     # ---------------------------------------------------------------- 历史存取
+    # 首次操作可能是查看、导出，也可能是直接跑完一轮后追加。先设空列表，
+    # 坏文件或空存档同样只尝试读取一次。清空时 setter 直接覆盖，不重新读盘。
+    @property
+    def bench_history(self):
+        if not hasattr(self, '_bench_history'):
+            self._bench_history = []
+            self._load_bench_history()
+        return self._bench_history
+
+    @bench_history.setter
+    def bench_history(self, records):
+        self._bench_history = records
+
+    @property
+    def hp_history(self):
+        if not hasattr(self, '_hp_history'):
+            self._hp_history = []
+            self._load_hp_history()
+        return self._hp_history
+
+    @hp_history.setter
+    def hp_history(self, records):
+        self._hp_history = records
+
     @staticmethod
     def _bench_history_path():
         """性能测试历史 JSON 路径(与轮次历史同目录)。"""
@@ -4946,8 +4973,9 @@ class BenchMixin(object):
 
     def _save_bench_history(self):
         try:
+            records = self.bench_history[-100:]
             with open(self._bench_history_path(), "w") as f:
-                json.dump(self.bench_history[-100:], f)
+                json.dump(records, f)
         except Exception:
             pass
 
@@ -4976,7 +5004,8 @@ class BenchMixin(object):
 
     def _save_hp_history(self):
         try:
+            records = self.hp_history[-100:]
             with open(self._hp_history_path(), "w") as f:
-                json.dump(self.hp_history[-100:], f)
+                json.dump(records, f)
         except Exception:
             pass

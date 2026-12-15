@@ -16,6 +16,7 @@ from ..config import (EV_ARC, EV_CEIL, EV_DIV, EV_PEG, EV_WALL,
                       SFX_MIN_SP, SFX_REF_SP)
 from ..physics import clamp          # clamp 只此一份(见 physics)
 from . import backend as B
+from . import bank as bundled_bank
 from .synth import SR, bake_bank, iter_bank, pick_peg_variant
 from .voice import N_VOICE, _voice_files, voice_miss
 
@@ -91,6 +92,7 @@ class Sfx:
         self._ready_winner = ""     # "闸门" / "探针" / "超时" / ""(还没等过)
         self._arm_rows = []         # 实验档的结论行(只给重放详情弹窗看)
         self._arm_busy = False      # 实验档正在跑 ⇒ 重放那一页先别急着报"完成"
+        self._retry_epoch = 0            # 重放换池后，旧池的重试不得污染新池
         self._gate_missing_name = ""      # 点名结果(哪个样本卡住了) —— 只给日志/面板看
         self._gate_rebuilt_once = False   # "重建池"每进程只许一次(重放会复位)
         self._gate_open_ms = 0.0    # 闸门打开的时刻(相对这一次等待的 t0)
@@ -103,7 +105,8 @@ class Sfx:
         self._retry_wait = 0.6      # 重试间隔(秒)
         self._retry_rounds = 12     # 重试轮数(≈7s), 还不成功就认命
         self.bake_ms = 0.0
-        self.cached = False         # 本次启动是否命中磁盘缓存(没现场合成)
+        self.cached = False         # 上次启动是否已使用同一套音效
+        self.bundled = False        # 本次直接使用随包发布的独立 WAV
         self._scaled = {}
         self._last = {}
         self._last_voice = 0.0       # 全局语音间隔: 防重叠
@@ -183,15 +186,17 @@ class Sfx:
                 pass
 
     def _bake(self):
+        self._retry_epoch += 1
         t0 = time.perf_counter()
+        self.bundled = False
         B._boot_log("bake", "烘焙线程开始(后端 %s)" % getattr(self.out, "mode", "?"))
         try:
             if getattr(self.out, "mode", "pcm") == "pcm":
                 self._bake_pcm()
             else:
                 self._bake_named()
-        except Exception:
-            pass
+        except Exception as exc:
+            B._boot_log("bake", "音频准备异常: %r" % exc)
         self.bake_ms = (time.perf_counter() - t0) * 1000.0
         B._boot_log("bake", "烘焙线程结束: %.0f ms" % self.bake_ms)
         # ⚠️ `baked` 放在 except 之后: 烘失败了也要放行, 否则加载页永不消失(软锁)。
@@ -216,65 +221,36 @@ class Sfx:
         """加载页什么时候可以摘: 音效关了(没什么可等) 或 烘完且探到真能播。"""
         return (not self.enabled) or self._audio_ready
 
-    def _gate_repair(self, _desc=""):
-        """闸门到点没开: **点名 → 重 load → (必要时)重建池**。只做一轮, 绝不循环。
-
-        ⚠️ 在这之前这条路**只会等**(等到 6 秒硬上限 → 照样放行 → 那个音照样不响),
-           既不修、也不说是哪一个。
-        ⚠️ 每项都有上限: 点名/重 load 都是"扔给后台"(`_retry_failed` 自己重试 N 轮),
-           不阻塞放行; 重建池**只在"一个都没就绪"时**做(那说明回调那条路像死了),
-           且每进程只允许一次。
-        ⚠️ **绝不重新合成资源**: 冷路径的合成**正是**"load 返回 0"的原因(2.2 秒纯 Python
-           抢解码线程), 失败后再合成 = 再制造一次争抢。
-        """
+    def _gate_repair(self):
+        """解码停滞才修复。整池重建和单个样本重载互斥，不在试播通过后换掉已验证的 id。"""
         try:
-            _nm = ""
-            _got = None
-            _fn = getattr(self.out, "gate_first_missing", None)
-            if _fn is not None:
-                _got = _fn()
-            if _got:
-                _nm = str(_got[1])
-                try:
-                    self._gate_missing_name = _nm
-                except Exception:
-                    pass
-                B._boot_log("probe", "闸门差件: %s(池%d) 还没就绪 —— 以前只知道「差 1 个」"
-                           % (_nm, int(_got[0])))
-            # 把它丢进重试队列(后台反复重 load, 成功就进 named)
-            try:
-                _paths = getattr(self.out, "_paths", {}) or {}
-                if _nm and _nm in _paths:
-                    self._failed.append((_nm, _paths[_nm]))
-                    self._retry_failed()
-                    B._boot_log("probe", "已把 %s 丢进重试队列(%d 轮 × %.1f 秒)"
-                               % (_nm, int(getattr(self, "_retry_rounds", 0) or 0),
-                                  float(getattr(self, "_retry_wait", 0.0) or 0.0)))
-            except Exception as _e:
-                B._boot_log("probe", "重试入队失败(不影响放行): %r" % (_e,))
-            # 一个都没就绪 ⇒ 回调那条路像死的 ⇒ 重建两个池 + 全部重新 load(每进程一次)
-            _rdy = -1
-            try:
-                _rf = getattr(self.out, "gate_ready_count", None)
-                _rdy = int(_rf()) if _rf is not None else -1
-            except Exception:
-                _rdy = -1
-            if _rdy == 0 and not getattr(self, "_gate_rebuilt_once", False):
+            paths = dict(self.out._paths)
+            if self.out.gate_ready_count() == 0 and not self._gate_rebuilt_once:
                 self._gate_rebuilt_once = True
-                _snap = dict(getattr(self.out, "_paths", {}) or {})
-                _t0 = time.perf_counter()
-                self.out.replay_reset()          # 换新池 + 挂新闸门 + 清应到清单
-                _n = 0
-                for _n2, _p2 in _snap.items():
-                    try:
-                        self.out.prime(_n2, _p2)
-                        _n += 1
-                    except Exception:
-                        pass
-                B._boot_log("probe", "闸门 0 就绪 ⇒ 重建两个池并重新 load %d/%d 个 (%.0f ms)"
-                           % (_n, len(_snap), (time.perf_counter() - _t0) * 1000.0))
-        except Exception as _e:
-            B._boot_log("probe", "修复阶梯自己出错(不影响放行): %r" % (_e,))
+                self.out.replay_reset()
+                retry = paths
+            else:
+                missing = self.out.gate_first_missing()
+                if not missing or missing[1] not in paths:
+                    return
+                name = self._gate_missing_name = missing[1]
+                retry = {name: paths[name]}
+            # 已在音频工作线程。先提交替换样本，再按当前池和新 id 做零音量试播。
+            for name, path in retry.items():
+                try:
+                    self.out.prime(name, path)
+                except Exception:
+                    self.named.discard(name)
+                    self._failed.append((name, path))
+            B._boot_log("probe", "重载 %d 个音频，待重试 %d 个" % (len(retry), len(self._failed)))
+            self._retry_failed()
+        except Exception as exc:
+            B._boot_log("probe", "重载异常，继续试播: %r" % exc)
+
+    def _all_submitted(self):
+        """尚未成功提交的音效没有 sampleId，后端就绪检查本身看不到这些缺项。"""
+        return (self._expected > 0 and len(self.named) == self._expected
+                and self.backend_count() == self._expected)
 
     def _await_ready(self):
         """等"真的能播"再放行 —— 这是冷启动加载页的摘页判据。
@@ -287,10 +263,20 @@ class Sfx:
         """
         try:
             probe = getattr(self.out, "probe_all", None)
-            if probe is None:                 # 后端没有探针(桌面/静音) → 不等
+            if probe is None:
+                # SoundLoader 是同步加载。仅有提交失败时给后台重试留时间。
+                if getattr(self.out, "mode", "") == "named":
+                    start = time.monotonic()
+                    until = start + self.SFX_READY_TIMEOUT
+                    while not self._all_submitted():
+                        if time.monotonic() >= until:
+                            self._ready_winner = "超时"
+                            self.ready_ms = (time.monotonic() - start) * 1000.0
+                            break
+                        time.sleep(.05)
                 self._audio_ready = True
                 return
-            t0 = time.time()
+            t0 = time.monotonic()
             # ---- 闸门(纯 Java 的加载完成回调)优先 ----
             #   `_g_use` 为假时, 下面整个循环与"没有闸门那一版"逐字相同。
             _g_use = False
@@ -363,20 +349,29 @@ class Sfx:
             _last_scan = 0
             _last_t = 0.0
             _total_n = int(getattr(self, "_expected", 0) or 0)
-            while time.time() - t0 < self.SFX_READY_TIMEOUT:
+            while time.monotonic() - t0 < self.SFX_READY_TIMEOUT:
+                # 等后台补交失败的文件。两个池都空时，旧探针也会返回 True。
+                if not self._all_submitted():
+                    time.sleep(.02)
+                    continue
                 # ---- ① 闸门优先 ----
                 # ⚠️ 顺序就是**收益的全部**: 老探针一次 probe_all() 是阻塞 3 秒的整轮扫描,
                 #    所以"先探针、后看闸门"等于让闸门白等那 3 秒 —— 收益归零。
                 #    (⚠️ `_rnd` 只在探针那一支里加: 它是"探针跑了几轮", 不是"循环转了几圈"。)
                 if _g_use:
                     try:
-                        _g_now = bool(_g_ok())
+                        # 登记是逐项进行的，旧闸门可能在首批样本解码后就已经打开。
+                        # 还需校验整批的登记数和当前解码数，防止迟到的语音被漏算。
+                        _generation = getattr(self.out, "_probe_gen", 0)
+                        _g_now = (bool(_g_ok()) and self.out.gate_expected() == self._expected
+                                  and self.out.gate_ready_count() == self._expected
+                                  and _generation == getattr(self.out, "_probe_gen", 0))
                     except Exception as _ge:
                         _g_now = False
                         _g_use = False
                         B._boot_log("probe", "闸门查询异常 ⇒ 退回老探针: %r" % (_ge,))
                     if _g_now:
-                        self._gate_open_ms = (time.time() - t0) * 1000.0
+                        self._gate_open_ms = (time.monotonic() - t0) * 1000.0
                         self._ready_winner = "闸门"
                         B._boot_log("probe", "闸门打开: t+%.0f ms(两池全部就绪) ⇒ 放行; "
                                             "这一次探针一次都没跑" % self._gate_open_ms)
@@ -392,28 +387,36 @@ class Sfx:
                         _g_rdy = -1
                     if _g_rdy != _g_last_rdy:
                         _g_last_rdy = _g_rdy
-                        _g_deadline = time.time() + self.SFX_GATE_FIRST_SEC
-                    if time.time() < _g_deadline:
+                        _g_deadline = time.monotonic() + self.SFX_GATE_FIRST_SEC
+                    if time.monotonic() < _g_deadline:
                         time.sleep(0.02)     # 闸门查询是纯内存(下行 JNI), 密一点无妨
                         continue
                     if not _g_fallback:
                         time.sleep(0.02)     # "only" 档: 等到 6 秒硬上限为止
                         continue
-                    # ---- 先"修", 再谈兜底(只跑一轮: 点名/重 load 扔后台, 重建池自带一次性) ----
+                    # 只修复一轮，随后使用试播兜底。
                     if not _g_repaired:
                         _g_repaired = True
-                        self._gate_repair(_g_desc)
+                        self._gate_repair()
                     _g_use = False
                     B._boot_log("probe", "闸门停住不动(%.0f ms 没进展, 就绪 %s) ⇒ 起走老探针兜底"
                                % (self.SFX_GATE_FIRST_SEC * 1000.0, _g_last_rdy))
                 _rnd += 1
                 _p0 = time.perf_counter()
-                _ok = probe()
+                # 重试可能在检测中换入新的 sampleId，旧一轮探测不能替它作证。
+                _generation = getattr(self.out, "_probe_gen", 0)
+                try:
+                    _ok = (probe() and getattr(self.out, "_probe_scan", 0) == self._expected
+                           and _generation == getattr(self.out, "_probe_gen", 0)
+                           and self._all_submitted())
+                except Exception as exc:
+                    B._boot_log("probe", "试播异常，继续等重试: %r" % exc)
+                    _ok = False
                 _pdt = (time.perf_counter() - _p0) * 1000.0
                 # ⚠️ **这一行是整份启动日志的核心**: 它把「探针自己多贵」与「真的在等解码」
                 #    当场分开 —— 在此之前没人能分辨这两者。
                 try:
-                    B._PROBE_TRACE.append(((time.time() - t0) * 1000.0,
+                    B._PROBE_TRACE.append(((time.monotonic() - t0) * 1000.0,
                                           int(getattr(self.out, "_probe_scan", 0) or 0),
                                           bool(_ok)))
                 except Exception:
@@ -425,19 +428,19 @@ class Sfx:
                     pass
                 B._boot_log("probe", "第 %d 轮(t+%.0f ms): 探针自身 %.1f ms, 连续就绪 %s 个, "
                                     "真扫 %s 个, 本轮间隔 %.0f ms, %s"
-                           % (_rnd, (time.time() - t0) * 1000.0, _pdt,
+                           % (_rnd, (time.monotonic() - t0) * 1000.0, _pdt,
                               getattr(self.out, "_probe_scan", "?"),
                               getattr(self.out, "_probe_played", "?"),
                               _poll * 1000.0,
                               ("全部就绪" if _ok else
                                ("卡在 " + (getattr(self.out, "_probe_stuck", "") or "?")))))
                 if _ok:
-                    self._probe_open_ms = (time.time() - t0) * 1000.0
+                    self._probe_open_ms = (time.monotonic() - t0) * 1000.0
                     self._ready_winner = "探针"
                     break
                 # ---- 按速率重算下一次的间隔 ----
                 try:
-                    _now_ms = (time.time() - t0) * 1000.0
+                    _now_ms = (time.monotonic() - t0) * 1000.0
                     _scan = int(getattr(self.out, "_probe_scan", 0) or 0)
                     _dt = _now_ms - _last_t
                     if _total_n > 0 and _dt > 0 and _scan > _last_scan:
@@ -451,6 +454,8 @@ class Sfx:
                 time.sleep(_poll)
             if not self._ready_winner:
                 self._ready_winner = "超时"
+                B._boot_log("probe", "音频等待超时，已提交 %d/%d，后端持有 %s"
+                            % (len(self.named), self._expected, self.backend_count()))
             # 闸门**自己掐的表**(Java 侧, 从挂闸门到最后一个样本就绪), 不含 Python 的轮询间隔。
             try:
                 _gm = getattr(self.out, "gate_ready_ms", None)
@@ -466,7 +471,7 @@ class Sfx:
                     self.out._gate_mode = ""
             except Exception:
                 pass
-            self.ready_ms = (time.time() - t0) * 1000.0
+            self.ready_ms = (time.monotonic() - t0) * 1000.0
             try:
                 _sh2, _fr2 = B._cpu_shape()
                 if _sh2:
@@ -508,6 +513,7 @@ class Sfx:
             # ⚠️ 这里**只加记录, 不改行为**: 循环里任何异常若裸 pass, ready_ms 会保持 0、
             #    启动日志一行不留, 然后照常硬放行 —— 症状就是「初次安装必然没声音」原样回来,
             #    而且查不到任何痕迹。仍然硬放行 ——「绝不软锁」是项目红线。
+            self._ready_winner = "异常"
             B._boot_log("probe", "探针异常 ⇒ 直接放行: %r" % (_e,))
         self._audio_ready = True
 
@@ -572,7 +578,7 @@ class Sfx:
                 _wait = "音效加载0ms(未等待)"
 
             # ⚠️ 语音目录**列举失败**时必须让诊断看得出为什么: 目录没打进包时语音会全灭,
-            #    而看面板的人只会看到「语音就绪 0/0」—— 与"语音集本来就是空的"长得一模一样。
+            #    除了显示 0/61，还要区分语音目录缺失和播放后端加载失败。
             #    老版这块是裸 pass, 于是"语音全灭"在诊断里查无实据(见 voice._VOICE_MISS)。
             #    有唯一预期值 ⇒ **只在异常时出现**, 常态一行都不印。
             _vmiss_row = ""
@@ -595,7 +601,7 @@ class Sfx:
                     _nv_load = sum(1 for _n in _vf if _n in self.bank)
                     _nb_load = max(0, len(self.bank) - _nv_load)
                     _loads = "音效就绪 %d/%d，语音就绪 %d/%d" % (
-                        _nb_load, self._n_bank or _nb_load, _nv_load, len(_vf))
+                        _nb_load, self._n_bank or _nb_load, _nv_load, max(len(_vf), N_VOICE))
                 rows = [mode_row + "(" + _wait + ")",
                         "无音频加载累计耗时：%.0fms" % _noa]
                 if _loads:
@@ -611,12 +617,9 @@ class Sfx:
             if n_back is None:
                 ready = "未知（该后端不报数）"
             else:
-                ready = "%d / %d" % (n_back, n_gate)
+                ready = "%d / %d" % (n_back, max(n_gate, self._expected))
                 if n_back < n_gate:
                     ready += "　后端缺 %d" % (n_gate - n_back)
-                # ⚠️「满编」只在**闸门自己就短了**的时候才印(常态印它只是噪音)。
-                if self._expected and n_gate < self._expected:
-                    ready += "（满编 %d）" % self._expected
             # 「语音就绪」紧跟「音效就绪」: 那个数含语音, 单看它"音效响、语音不响"是隐形的。
             _n_voice = sum(1 for _n in self.named if _n.startswith("voice_"))
             _n_voice_all = max(0, self._expected - self._n_bank)
@@ -624,7 +627,7 @@ class Sfx:
                     "无音频加载累计耗时：%.0fms" % _noa,
                     "音效就绪：%s，语音就绪：%d/%d" % (ready, _n_voice, _n_voice_all)]
             if _vmiss_row:
-                # ⚠️ 紧跟「语音就绪」: 那个数是 0/0 时, 下一行直接给出**为什么**。
+                # 紧跟语音就绪数量，保留语音目录不可读的具体原因。
                 rows.append(_vmiss_row)
             rows.append("音频后端　%s" % bname)
             # ⚠️ 「先到者」与「就绪闸门」两行**已从面板撤下**: 它们是实验包的输出, 实验已结束。
@@ -652,12 +655,19 @@ class Sfx:
         return "  |  ".join(self.audio_detail())
 
     def _bake_pcm(self):
-        self.bank = bake_bank()             # 整体赋值(引用切换), 读侧只会看到空或全量
+        try:
+            self.bank, _ = bundled_bank.load(pcm=True)
+            self.bundled = True
+            B._boot_log("bake", "直接读取内置 PCM 音效 %d 个" % len(self.bank))
+        except Exception as exc:
+            B._boot_log("bake", "内置音效不可用，恢复现场合成: %r" % exc)
+            self.bank = bake_bank()
+            self.bank.pop("flight", None)
         # ⚠️ **必须在语音并入之前**取 `len(self.bank)` —— 那才是"合成音满编"。
         #    口径与 `_bake_named` 对齐: 满编 = 合成音 + 语音(两个都是数据源)。
         _vf = _voice_files()
         self._n_bank = len(self.bank)
-        self._expected = self._n_bank + len(_vf)
+        self._expected = self._n_bank + max(N_VOICE, len(_vf))
         for name, path in _vf.items():      # 预录语音并入 bank, winmm 同路径可播
             try:
                 self.bank[name] = B._read_wav_pcm(path)
@@ -672,72 +682,85 @@ class Sfx:
             warm()                          # 预开所有声道(每个 8.8ms, 放后台)
 
     def _bake_named(self):
-        """命中缓存就直接加载 WAV; 否则边合成边落盘边加载 —— 每烘好一个立刻能播。
-
-        手机上整库合成要好几秒(纯 Python 浮点循环), 若等整库烘完才 prime, 开局第一次
-        蓄力必然一声不响; 而 iter_bank 的顺序里 ratchet 排在前 15%, 边烘边用就赶得上。
-        stamp 记的是 "指纹 / 名字:字节数", 逐个核对大小 —— 只查存在性的话, 一个被截断的
-        WAV 会被当成有效缓存永久加载失败, 而这正是最难发现的一类静默故障。
-        """
+        """先用内置 WAV。资源不全时才读本地缓存或按原配方合成。"""
         d = B._sfx_cache_dir()
-        tag = B._sfx_code_tag()
-        stamp = os.path.join(d, "stamp")
-        if self._load_cached(d, stamp, tag):
-            self.cached = True
-            B._boot_log("bake", "缓存命中 = 热启动")
-            n_voice = self._prime_voice()
-            self._expected = self._n_bank + n_voice     # 满编 = 合成音 + 语音
-            self._retry_failed()          # 缓存命中也可能有个别没加载上(语音是每次重载的)
-            return
-        B._boot_log("bake", "缓存未命中 = 冷启动(现场合成)")
-        B._wav_wipe(d)
-        lines = []
-        n_bank = 0
-        for name, pcm in iter_bank():
-            if name == "flight":           # flight 音效已移除, 但 iter_bank 必须保留(顺序即音色)
-                continue
-            n_bank += 1                    # 满编数从**数据源**数, 与"加载成功几个"无关
-            path = os.path.join(d, name + ".wav")
+        self._n_bank = len(bundled_bank.NAMES)
+        try:
+            paths, self.cached = bundled_bank.load(cache_dir=d)
+        except Exception as exc:
+            B._boot_log("bake", "内置音效不可用: %r" % exc)
+            stamp = os.path.join(d, "stamp")
+            tag = B._sfx_code_tag()
+            paths = self._cached_paths(d, stamp, tag)
+            self.cached = paths is not None
+            if not self.cached:
+                paths = self._generate_paths(d, stamp, tag)
+        else:
+            self.bundled = True
+            B._boot_log("bake", "直接加载内置 WAV %d 个" % len(paths))
+
+        self._expected = self._n_bank + N_VOICE
+        for name, path in paths.items():
+            start = time.perf_counter()
             try:
-                B._wav_write(path, pcm)
                 self.out.prime(name, path)
             except Exception:
                 self._failed.append((name, path))
                 continue
             self.named.add(name)
-            lines.append("%s:%d" % (name, os.path.getsize(path)))
-        self._n_bank = n_bank
-        self._expected = n_bank + self._prime_voice()
-        try:
-            with open(stamp, "w") as f:
-                f.write(tag + "\n" + "\n".join(lines))
-        except Exception:
-            pass
-        # ⚠️ 先给解码线程一点时间。但**不要退回"把这个数调大"**: 既拖慢启动, 又救不了
-        #    已经返回 0 的那批(那是**永久**失败, 归 `_retry_failed` 管)。
-        time.sleep(0.5)
+            size = B._safe_size(path)
+            B._LOAD_BYTES["bank"] += size
+            B._boot_log("load", "  合成音 %-12s %6.1f ms %7d B"
+                        % (name, (time.perf_counter() - start) * 1000.0, size))
+        self._expected = self._n_bank + max(N_VOICE, self._prime_voice())
+        # 解码与提交并行。后续 _await_ready 按全库确认，不额外固定睡眠。
         self._retry_failed()
+
+    def _generate_paths(self, directory, stamp, tag):
+        """先完整落盘再原子发布清单，播放后端的瞬时失败不能污染下次启动。"""
+        B._boot_log("bake", "缓存未命中，现场合成")
+        B._wav_wipe(directory)
+        paths = {}
+        lines = []
+        for name, pcm in iter_bank():
+            if name == "flight":
+                continue
+            path = os.path.join(directory, name + ".wav")
+            try:
+                B._wav_write(path, pcm)
+                lines.append("%s:%d" % (name, os.path.getsize(path)))
+                paths[name] = path
+            except OSError as exc:
+                B._boot_log("bake", "写入音效失败 %s: %r" % (name, exc))
+        if tuple(paths) == bundled_bank.NAMES:
+            try:
+                with open(stamp + ".tmp", "w") as f:
+                    f.write(tag + "\n" + "\n".join(lines))
+                os.replace(stamp + ".tmp", stamp)
+            except OSError as exc:
+                B._boot_log("bake", "缓存清单写入失败: %r" % exc)
+        return paths
 
     def _retry_failed(self):
         """把加载失败的音效丢到后台重试几轮。
 
-        首装走的是**冷路径**: 先把整库合成一遍(纯 Python 浮点循环), SoundPool 的解码线程
-        被抢 CPU, `load()` 很容易返回 0; 而 `named` 是 play 的闸门(不在里面就直接跳过)
-        —— 于是**整局一声不响**, 只有重启(走缓存、解码快)才恢复。
-        ⚠️ 这条与闸门**不冲突**: 闸门只管"已经交给池的那批好了没有", 这里管的是
-           "`load()` 当场返回 0、那个样本**从来没进过池**" —— 闸门永远等不到它。
-        ⚠️ 每重试成功一次就多登记一个 sid ⇒ 闸门的"期望数"会后涨; 闸门在 Java 侧是**闩锁**的
-           (开过一次就永远是开) —— 别改成实时重算, 否则就变成"闸门开了又关"。
+        SoundPool.load() 若返回 0，没有可供回调确认的 sampleId。
+        这批文件即使已经正确放在安装包中，也要重新提交给播放后端。
+        重试成功后还需等待新 sid 对应的解码回调，不能沿用上一次的就绪状态。
         """
         todo, self._failed = self._failed, []
         if not todo:
             return
 
+        epoch = self._retry_epoch
+
         def _worker(items):
-            for _ in range(self._retry_rounds):
-                time.sleep(self._retry_wait)
+            for attempt in range(self._retry_rounds):
+                time.sleep(self._retry_wait if attempt else .05)
                 left = []
                 for name, path in items:
+                    if epoch != self._retry_epoch:
+                        return
                     try:
                         self.out.prime(name, path)
                         self.named.add(name)
@@ -775,56 +798,27 @@ class Sfx:
                        % (name, (time.perf_counter() - _l0) * 1000.0, _sz))
         return n
 
-    def _load_cached(self, d, stamp, tag):
-        """缓存有效(指纹一致 + 每个 WAV 大小对得上)则全部加载并返回 True。"""
+    @staticmethod
+    def _cached_paths(directory, stamp, tag):
+        """旧清单可能只含当时提交成功的 39 项。必须按配方逐名核对。"""
         try:
             with open(stamp, "r") as f:
-                head, _, body = f.read().partition("\n")
-        except Exception:
-            return False
-        if head != tag:
-            return False
-        want = []
-        for line in body.split("\n"):
-            name, _, size = line.partition(":")
-            if not name or not size.isdigit():
-                return False
-            if name == "flight":               # flight 已移除, 跳过缓存加载
-                continue
-            path = os.path.join(d, name + ".wav")
-            try:
-                if os.path.getsize(path) != int(size):
-                    return False
-            except OSError:
-                return False
-            want.append((name, path))
-        if not want:
-            return False
-        self._n_bank = len(want)      # 满编的合成音数(面板的"满编"靠它)
-        B._boot_log("load", "开始 prime 合成音 %d 个 (下方每条 ms 只量 load() 提交, "
-                           "load 是异步的、不代表解码完)" % len(want))
-        for name, path in want:
-            _l0 = time.perf_counter()
-            try:
-                self.out.prime(name, path)
-            except Exception:
-                # ⚠️ 原来这里直接 `return False`, 上层见到 False 就走未命中分支 `wav_wipe(d)`
-                #    —— **把整个缓存目录的 WAV 全删掉**再整库重合成。一次**偶发**的 load 失败
-                #    代价被放大成"这一局从热启动变成冷启动"。
-                #    ⇒ 改成"**先原地重试一次**": 偶发的一下就过了、缓存保住;
-                #      两次都失败才判缓存真坏了 —— 那正是原来那条自愈路径的职责。
-                B._boot_log("bake", "缓存 prime 失败, 原地重试: %s" % name)
-                try:
-                    self.out.prime(name, path)
-                except Exception:
-                    B._boot_log("bake", "重试仍失败 ⇒ 判缓存无效, 走重烘自愈: %s" % name)
-                    return False      # 两次都失败: 缓存视为无效, 触发重新烘焙自愈
-            _sz = B._safe_size(path)
-            B._LOAD_BYTES["bank"] += _sz
-            B._boot_log("load", "  合成音 %-12s %6.1f ms %7d B"
-                       % (name, (time.perf_counter() - _l0) * 1000.0, _sz))
-            self.named.add(name)
-        return True
+                head, *entries = f.read().splitlines()
+            if head != tag or len(entries) != len(bundled_bank.NAMES):
+                return None
+            paths = {}
+            for expected, line in zip(bundled_bank.NAMES, entries):
+                name, _, size = line.partition(":")
+                if name != expected or not size.isdigit():
+                    return None
+                path = os.path.join(directory, name + ".wav")
+                if os.path.getsize(path) != int(size) or int(size) <= 44:
+                    return None
+                paths[name] = path
+            B._boot_log("bake", "本地音效缓存完整")
+            return paths
+        except (OSError, ValueError):
+            return None
 
     def play_prepare(self, name, gain):
         pcm = self.bank.get(name)

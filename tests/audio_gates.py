@@ -164,9 +164,9 @@ class FakeGate:
 
     def expect(self, sid):
         self.registered.add(sid)
-        if not self._all_ready and len(self.registered) >= max(1, self.open_after):
+        if len(self.registered) >= max(1, self.open_after):
             self.ready = set(self.registered)
-            self._all_ready = True       # 闩锁: 开过一次就永远是开(与 Java 侧一致)
+            self._all_ready = True       # 模拟本次登记的声音立即解码成功
 
     def allReady(self):
         self.checks += 1
@@ -663,12 +663,13 @@ def _g10(hide=False):
             V.reset_cache()
         _row = [x for x in _rows2 if x.startswith("语音目录")]
         r.eq(len(_row) == 1,
-             "语音列举失败, 面板里却看不到原因(只有「语音就绪 0/0」): %r" % (_rows2,))
+             "语音列举失败, 面板里却看不到原因(只有「语音就绪 0/61」): %r" % (_rows2,))
         if _row:
             r.eq(("Error" in _row[0]) or ("空" in _row[0]),
                  "印了行但看不出原因: %r" % _row[0])
-        r.eq(any("语音就绪：0/0" in x for x in _rows2),
-             "语音全灭时「语音就绪」不是 0/0: %r" % (_rows2,))
+        r.eq(any("语音就绪：0/%d" % V.N_VOICE in x for x in _rows2),
+             "语音目录缺失仍要对照完整数量: %r" % (_rows2,))
+        r.eq(s2._ready_winner == "超时", "语音缺失不能报告整库已就绪")
     return r
 
 

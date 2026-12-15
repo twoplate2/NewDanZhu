@@ -106,19 +106,7 @@ class RootWidget(PlaytestMixin, BenchMixin, PlayMixin, UiMixin, BoxLayout):
         #    字段(`Game` 的 launch / park_ball / settle / show_easter_popup / play_win 五处
         #    读它)。各建一份的后果是: 只置 UI 那份 ⇒ `Game.park_ball` 照旧重掷盘面,
         #    跑分的"钉盘面"与"跑完还原"全线失效。一律走 `self.game._bench_running`。
-        # ⚠️⚠️ 跑分历史的两条列表**必须在这里建**(老版 13314/13318 就在 `__init__` 里):
-        #    三个 Mixin 都不定义 `__init__`, 而 `_bench_done` 的
-        #    `self.bench_history.append(...)` **不在任何 try 里** —— 少这两行, 跑完一次
-        #    性能测试就在 append 处 AttributeError, 把后面整段收尾(停进度 / 解输入锁 /
-        #    还原盘面 / 还随机流 / 弹结果窗 / 清 `game._bench_running`)**全部跳过**,
-        #    游戏永久停在跑分模式(盘面钉死、发射走确定流、不装杯不中奖), 而四个历史入口
-        #    (查看/清空 x 2)一按就炸。`_hp_done` 那条有 try 兜着, 症状轻(静默丢记录)但同源。
-        # ⚠️ `_load_*` 紧跟其后(老版 13320/13321 同址): 只建列表不读盘 = 历史**只写不读**,
-        #    重启后表恒空。
-        self.bench_history = []
-        self.hp_history = []
-        self._load_bench_history()
-        self._load_hp_history()
+        # 跑分历史由 BenchMixin 首次访问时读入，正常游戏启动无需解析两份 JSON。
         # 跑分置灰层: 第2轮物理benchmark时全屏置灰(半透明深色矩形盖住整个界面含游戏区)。
         # ⚠️ 它是**第三套**压暗常数, 与 DIM_ALPHA/HUD_ALPHA 不是一套。两者不会同屏:
         #    跑分要长按标题 3 秒才起, 而装杯期输入是锁的(`_bench_running` 还会直接拦住

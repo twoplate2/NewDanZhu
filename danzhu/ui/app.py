@@ -57,9 +57,8 @@ class PlinkoApp(App):
             # --landscape: 模拟横屏反旋转(Y700 横窗比例), 验证"画面保持竖拿构图"用。
             Window.size = (1740, 1000) if "--landscape" in sys.argv else (540, 960)
         self.title = "跳跳的弹珠机"
-        # 音效库**放后台烘**: 首装要把整库用纯 Python 合成一遍(好几秒)。以前这里是 sync=True,
-        # 那是在建 UI **之前**、在主线程上烘完 ⇒ 几秒钟黑屏, 而且 Kivy 主循环被阻塞、
-        # 什么都画不出来。现在: 窗口立刻有内容, 由 _LoadVeil 盖住整屏挡输入, 烘完由 _frame 收掉。
+        # 先建好界面再从后台加载独立音效。资源损坏时仍可现场合成，
+        # 音频全部就绪前保留加载页和触摸拦截。
         # ⚠️ 读**模块属性**而不是 from-import 的名字: `--nosound` 由 main.py 在
         #    运行期改 `config.SOUND_ENABLED`, 而 `from ... import SOUND_ENABLED`
         #    绑的是一份拷贝 —— 改了不生效, 且静默(玩家只会觉得"--nosound 没用")。

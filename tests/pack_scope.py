@@ -53,7 +53,7 @@ ALLOW_ROOT_NOEXT = set()
 SKIP_DIRS = {"__pycache__", ".git", ".buildozer", "bin"}
 
 # 出货文件里**.py 之外**的扩展名（按 include_exts）—— 判「无扩展名」时用得上
-INCLUDE_EXTS = {"py", "png", "jpg", "kv", "atlas", "ttf", "otf", "wav", "mp3"}
+INCLUDE_EXTS = {"py", "png", "jpg", "kv", "atlas", "ttf", "otf", "wav", "mp3", "sfx"}
 
 
 def is_hidden(rel):

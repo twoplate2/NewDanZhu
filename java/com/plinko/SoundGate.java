@@ -91,7 +91,7 @@ public class SoundGate {
         });
     }
 
-    /** Called with "lock" held.  Latches the moment the last expected id arrived. */
+    /** Called with "lock" held. Records completion of the current set. */
     private void refreshLocked() {
         if (allReadyAt == 0L && !expect.isEmpty() && ready.containsAll(expect)) {
             allReadyAt = SystemClock.elapsedRealtimeNanos();
@@ -108,7 +108,11 @@ public class SoundGate {
             if (firstExpectAt == 0L) {
                 firstExpectAt = SystemClock.elapsedRealtimeNanos();
             }
-            expect.add(Integer.valueOf(sampleId));
+            // An early callback may have completed the previous subset while
+            // Python was still submitting files. A new id invalidates that time.
+            if (expect.add(Integer.valueOf(sampleId))) {
+                allReadyAt = 0L;
+            }
             refreshLocked();
         }
     }
@@ -128,13 +132,8 @@ public class SoundGate {
         }
     }
 
-    /**
-     * Latched on purpose: once every expected sample has been seen decoded, this
-     * stays true forever.  The Python side can call prime() again later (the retry
-     * path re-loads a failed sample, which registers one more expectation), and a
-     * live recomputation would flip back to false -- i.e. the gate would "open and
-     * then close again".  Use readyCount() for the live view.
-     */
+    /** True only while the currently registered set is complete. Python also
+     * verifies that both pools cover the full bank before accepting this. */
     public boolean allReady() {
         synchronized (lock) { return allReadyAt != 0L; }
     }

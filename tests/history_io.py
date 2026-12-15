@@ -268,6 +268,8 @@ def main():
     hp_p = os.path.join(TMP, _EXPECT_NAMES["_hp_history_path"])
 
     print("\n== 二、**写**：跑分 / 高压各落一条（此前从没写过） ==")
+    check('_bench_history' not in vars(root) and '_hp_history' not in vars(root),
+          "正常启动不读测试历史")
     root.bench_history = [dict(BENCH_REC)]
     root._save_bench_history()
     check(os.path.exists(bench_p), "跑分历史落盘", bench_p)
@@ -300,8 +302,10 @@ def main():
     print("\n== 四、**读**：新进程/新实例冷启动能读回来（此前恒走 except） ==")
     import danzhu.ui.bench as B
     fresh = B.BenchMixin.__new__(B.BenchMixin)
-    fresh.bench_history = []
-    fresh._load_bench_history()
+    check('_bench_history' not in vars(fresh), "新实例尚未读盘")
+    check(len(fresh.hp_history) == 1 and '_bench_history' not in vars(fresh), "只读高压不触发快速历史")
+    fresh.hp_history.append(dict(HP_REC))
+    check(len(fresh.hp_history) == 2, "首次追加保留原历史，随后读取不会覆盖追加记录")
     check(len(fresh.bench_history) == 100 and fresh.bench_history[-1]["time"] == "t119",
           "`_load_bench_history` 把 100 条读回来、末条对得上",
           "实得 %d 条" % len(fresh.bench_history))

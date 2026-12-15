@@ -523,6 +523,7 @@ class _SoundPoolOut:
         if not sid:
             self._load_failed_total += 1
             raise RuntimeError("SoundPool.load failed: " + path)
+        self._probe_gen += 1  # 重试换入新的 sid 时，正在执行的试播结果作废。
         if _use2:
             self._ids2[name] = sid
             _g = getattr(self, "_gate2", None)
@@ -696,7 +697,8 @@ class _SoundPoolOut:
         if not _gs:
             return False
         try:
-            return all(bool(_g.allReady()) for _g in _gs)
+            return all(bool(g.allReady()) and 0 < int(g.expectCount()) == int(g.readyCount())
+                       for g in _gs)
         except Exception:
             return False
 
@@ -791,7 +793,7 @@ class _SoundPoolOut:
 
         `SoundPool.load()` 返回了 sampleId **不等于**解码完了; 没解码完 `play()` 返回 0、
         静默什么都不做 —— 这就是"音效都在、就是不响"。
-        ⚠️ 探针自己出错一律当"能播": 它只是护栏, 绝不允许反过来把玩家锁在加载页。
+        探测异常不记为成功，交给上层的超时兜底。
         """
         _pairs = [(0, self._sp, list(self._ids.items()))]
         if self._sp2 is not None:
@@ -845,7 +847,7 @@ class _SoundPoolOut:
             self._probe_scan = _seq
             self._probe_played = _n
             self._probe_stuck = ""
-            return True
+            return False
         self._probe_scan = _seq
         self._probe_played = _n
         self._probe_stuck = _stuck
@@ -934,11 +936,11 @@ class _SoundPoolOut:
                             _stuck = _nm
                         _seq_open = False
         if _err:
-            # ⚠️ 与串行版**同一条约定**: 探针自己出错一律当"能播"(它只是护栏)。
+            # 与串行版一致，不把试播异常当成成功。
             self._probe_scan = _n
             self._probe_played = _n
             self._probe_stuck = ""
-            return True
+            return False
         self._probe_scan = _seq
         self._probe_played = _n
         self._probe_stuck = _stuck

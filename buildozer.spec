@@ -30,12 +30,12 @@ package.name = tiao
 package.domain = org.danzhu
 
 source.dir = .
-source.include_exts = py,png,jpg,kv,atlas,ttf,otf,wav,mp3
+source.include_exts = py,png,jpg,kv,atlas,ttf,otf,wav,mp3,sfx
 # ⚠️ 这行是**双保险**, 不是主力收集机制 —— 真正干活的是上面 `include_exts`(按扩展名收全树,
 #    `danzhu/**/*.py` 就是靠它进去的)。留着是因为"子目录资源必须显式列"这条老经验。
 #    注: p4a 这边用的是 `fnmatch`, 其 `*` **跨 `/`** ⇒ `assets/*.png` 收得到
 #    `assets/glass/*.png`(资源挪深一层不必改这行)。
-source.include_patterns = fonts/*.otf,voice/*.wav,assets/*.png
+source.include_patterns = fonts/*.otf,voice/*.wav,assets/*.png,assets/sfx/*.wav,assets/sfx/bank.sfx
 
 # ⚠️ 只决定 versionName(显示的那个字符串)。真正管"能不能装上去"的是 versionCode, 而它由
 #    下面那行显式钉死 —— **别删, 也别改成跟 version 联动的写法**: 版本号字符串退回去而
@@ -44,7 +44,7 @@ source.include_patterns = fonts/*.otf,voice/*.wav,assets/*.png
 # ⚠️ **每次提交都要 +1**（玩家 2026-09-19 定的规矩）—— 一次提交一个号，不跳号、不连跳。
 #    上面这段"versionCode 不许联动"说的是 **android.numeric_version 不许动**，
 #    跟这里的字符串递增是两码事：version 纯显示，随便加。
-version = 1.1.1
+version = 1.1.2
 android.numeric_version = 1000000
 
 requirements = python3,kivy==2.3.0,pyjnius
