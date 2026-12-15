@@ -21,7 +21,7 @@ from ..bench.playtest_probe import PlayProbe
 from ..bench.low_runtime import ACTIVE
 from ..game import Game
 from ..config import MISFIRE_POWER, COL_BALL, COL_BTN, COL_BTN_OFF, hex_rgb
-from .reports import Results, open_result, GOLD, MINT, CORAL
+from .reports import Results, open_result, GOLD, MINT
 from ..platform.benchcpu import _live_power_snapshot
 from ..platform.memory import process_memory_snapshot
 from ..platform.device import _set_keep_awake, _screen_hz, display_request_status
@@ -43,8 +43,9 @@ def _compute_playtest_snapshot(work):
 
 
 def _duration(seconds):
-    seconds=max(0,int(seconds))
-    return '%02d:%02d' % (seconds//60,seconds%60)
+    hours, part = divmod(max(0, int(seconds)), 3600)
+    minutes, seconds = divmod(part, 60)
+    return (f'{hours}h' if hours else '') + (f'{minutes}m' if hours or minutes else '') + f'{seconds}s'
 
 
 def _number(value, digits=1):
@@ -504,14 +505,18 @@ class PlaytestMixin:
 
     def _show_playtest_history(self):
         def cells(r):
-            settings=r.get('settings',{}); m=r.get('metrics') or {}
-            return (_hist_stamp(r.get('time')), '%s\n%d / %.0f%%' %
-                    (_duration(r.get('duration_s',0)),settings.get('bet',0),settings.get('rtp',0)*100),
-                    '%s\n%s' % (_number(m.get('average_fps'),2),_number(m.get('low_1pct_fps'),2)))
-        return self._show_history_table('帧率测试历史',('时间','时长\n投入 / 返还','平均帧率\n1% Low'),
-            list(reversed(self._load_playtest_history())),cells,self._show_playtest_detail,
-            self._clear_playtest_history,'时长按分、秒显示\n投入 / 返还为每次投入弹珠 / 期望返还比例\n平均帧率和1% Low的单位为帧/秒',
-            '暂无帧率测试记录', primary=2, paired=True)
+            settings = r.get('settings') or {}
+            m = r.get('metrics') or {}
+            duration = _duration(r['duration_s']) if r.get('duration_s') is not None else '—'
+            bet, rtp = settings.get('bet'), settings.get('rtp')
+            offer = '%s / %s' % ('—' if bet is None else str(bet), '—' if rtp is None else '%.0f%%' % (rtp*100))
+            return (_hist_stamp(r.get('time')), duration+'\n'+offer,
+                    '%s / %s' % (_number(m.get('average_fps'), 2), _number(m.get('low_1pct_fps'), 2)))
+        return self._show_history_table('帧率测试历史', ('时间', '时长\n投入 / 返还', '平均帧率 /\n1% Low'),
+            list(reversed(self._load_playtest_history())), cells, self._show_playtest_detail,
+            self._clear_playtest_history, 'h 时　m 分　s 秒　每次投入弹珠数 / 期望返还比例\n'
+            '帧率单位为帧/秒。1% Low 按全程最慢 1% 帧计算。',
+            '暂无帧率测试记录', primary=2)
 
     def _clear_playtest_history(self):
         content=BoxLayout(orientation='vertical',spacing=dp(8),padding=dp(12))
@@ -525,43 +530,58 @@ class PlaytestMixin:
         popup.open()
 
     def _show_playtest_detail(self, result):
-        settings=result.get('settings',{}); m=result.get('metrics') or {}; live=result.get('live',{})
-        reason={'user':'手动结束','100_minutes':'已达100分钟','paused':'切到后台','stopped':'已停止'}.get(result.get('reason'),'已结束')
-        content = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
-        body = Results()
+        settings = result.get('settings') or {}
+        metrics = result.get('metrics') or {}
+        live = result.get('live') or {}
+        reason = {'user': '手动结束', '100_minutes': '已达100分钟', 'paused': '切到后台',
+                  'stopped': '已停止'}.get(result.get('reason'), '已结束')
+        content = BoxLayout(orientation='vertical')
+        width, _ = self._veq()
+        body = Results(size=15 if width < dp(430) else 17)
         content.add_widget(body)
-        body.section('测试时长 ' + _duration(result.get('duration_s', 0)), reason)
-        body.highlights(('全程平均帧率（帧/秒）', _number(m.get('average_fps'), 2)),
-                        ('全程 1% Low（帧/秒）', _number(m.get('low_1pct_fps'), 2)))
-        body.pair('发射次数', '%d 次' % result.get('shots', 0))
-        body.pair('每次投入弹珠', '%d 个' % settings.get('bet', 0))
-        body.pair('期望返还比例', '%.0f%%' % (settings.get('rtp', 0) * 100))
-        body.section('帧率统计', '帧/秒')
-        body.pair('当前帧率（%d秒）' % settings.get('current_fps_window_s', 1),
-                  _number(live.get('current_fps'), 2))
-        body.pair('最低帧率（1秒）', _number(live.get('minimum_fps'), 2))
-        for caption, key in (('当前 1% Low（10秒）', 'current_low'),
-                             ('最低 1% Low（10秒）', 'minimum_low'),
-                             ('平均 0.1% Low（10秒分组）', 'average_low_0_1pct'),
-                             ('最低 0.1% Low（10秒分组）', 'minimum_low_0_1pct')):
-            body.pair(caption, _number(live.get(key), 2), ratio=.72)
-        def unit(key, suffix, digits=1, source=m):
-            value = source.get(key)
-            return '未采到' if value is None else _number(value, digits) + ' ' + suffix
-        body.section('采样记录', '%d 帧' % m.get('frame_count', 0))
-        body.pair('最长一帧', unit('max_ms', 'ms', 2), CORAL)
-        body.pair('最差单帧约', unit('worst_frame_fps', 'FPS', 2))
-        body.section('设备状态')
-        body.pair('电池温度', '%s → %s' % (unit('temperature_start', '度', source=result),
-                                           unit('temperature_end', '度', source=result)), GOLD, .38)
-        body.pair('最高温度', unit('temperature_max', '度', source=result))
+        duration = _duration(result['duration_s']) if result.get('duration_s') is not None else '—'
+        body.line('时长：%s　发射：%s 次　%s' % (duration, result.get('shots', '—'), reason))
+        rtp = settings.get('rtp')
+        body.line('每次投入弹珠：%s 个　期望返还比例：%s' %
+                  (settings.get('bet', '—'), '—' if rtp is None else '%.0f%%' % (rtp*100)))
+
+        def metric(caption, value, color=None):
+            text = '未采到' if value is None else '%.2f 帧/秒' % value
+            body.line(caption, (text, color) if color else text, weights=(1.8, 1), align=('left', 'right'))
+
+        body.rule(12)
+        metric('结束前 %d 秒平均帧率' % settings.get('current_fps_window_s', 1), live.get('current_fps'))
+        metric('最低帧率（1秒）', live.get('minimum_fps'))
+        metric('全程平均帧率', metrics.get('average_fps'), GOLD)
+        body.rule(12)
+        metric('结束前 10 秒的 1% Low', live.get('current_low'))
+        metric('最低 1% Low（10秒）', live.get('minimum_low'))
+        metric('平均 1% Low（全程）', metrics.get('low_1pct_fps'), MINT)
+        body.rule(12)
+        metric('平均 0.1% Low（10秒分组）', live.get('average_low_0_1pct'))
+        metric('最低 0.1% Low（10秒分组）', live.get('minimum_low_0_1pct'))
+        body.rule(12)
+        temps = [result.get('temperature_'+key) for key in ('start', 'end', 'max')]
+        if all(v is not None for v in temps):
+            body.note('电池温度：%.1f → %.1f 度，最高 %.1f 度' % tuple(temps), GOLD)
+        else:
+            body.note('电池温度：' + '，'.join(
+                name + ('未采到' if v is None else ' %.1f 度' % v)
+                for name, v in zip(('开始', '结束', '最高'), temps)), GOLD)
+        body.rule(12)
+        longest, worst = metrics.get('max_ms'), metrics.get('worst_frame_fps')
+        body.line('记录 %s 帧，最长一帧%s' % (metrics.get('frame_count', '—'),
+                                           '未采到' if longest is None else ' %.2f ms' % longest))
+        body.line('最差单帧未采到' if worst is None else '最差单帧约 %.2f 帧/秒' % worst)
         if 'memory_rss_first_bytes' in result:
-            body.section('占用内存', 'RSS')
-            for title, key in (('首次', 'first'), ('末次', 'last'), ('采样最高', 'max'), ('变化', 'delta')):
-                value = result.get('memory_rss_' + key + '_bytes')
-                body.pair(title, '未采到' if value is None else ('%+.1f MB' if key == 'delta' else '%.1f MB') % (value/1e6))
-            body.note('进程驻留内存（RSS，含共享页），1MB=1000000字节。')
-        body.note('帧率按应用提交间隔统计。温度与电池功率同游戏信息面板。')
+            def memory(key):
+                value = result.get('memory_rss_'+key+'_bytes')
+                if value is None:
+                    return '未采到'
+                return ('%+.1f MB' if key == 'delta' else '%.1f MB') % (value/1e6)
+            body.rule(12)
+            body.line('占用内存：首次 %s → 末次 %s' % (memory('first'), memory('last')))
+            body.line('采样最高 %s，末次比首次 %s' % (memory('max'), memory('delta')))
         status = Label(text='', size_hint_y=None, height=0, font_size=sp(12), halign='left',
                        color=hex_rgb(MINT)+(1,))
         status.bind(width=lambda w, *_: setattr(w, 'text_size', (w.width, None)),
@@ -590,4 +610,4 @@ class PlaytestMixin:
                 self._restore_bench_menu()
         popup.bind(on_dismiss=close_summary)
         self._playtest_summary_popup = popup
-        return open_result(popup, body, row)
+        return open_result(popup, body, row, width=.94, title_size=21)

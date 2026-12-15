@@ -303,6 +303,14 @@ def _mad_coef(vals):
     return 100.0 * sum(abs(_x - _m) for _x in _v) / len(_v) / _m
 
 
+def quick_benchmark_seconds(warmup_cpu_sec=SOC_WARMUP_CPU_SEC, sample_cpu_sec=SOC_SAMPLE_CPU_SEC,
+                            runs=SOC_SAMPLE_RUNS, gap_sec=SOC_SAMPLE_GAP_SEC):
+    """进度条和结果页共用的估算时长，包含预热、起跑段和轮间等待。"""
+    return ((_BENCH_HEAD_SEC + warmup_cpu_sec)
+            + runs * (_BENCH_HEAD_SEC + sample_cpu_sec)
+            + max(0, runs - 1) * float(gap_sec or 0.0))
+
+
 def benchmark_trajectories(warmup_cpu_sec=SOC_WARMUP_CPU_SEC,
                            sample_cpu_sec=SOC_SAMPLE_CPU_SEC,
                            runs=SOC_SAMPLE_RUNS,
@@ -391,9 +399,7 @@ def benchmark_trajectories(warmup_cpu_sec=SOC_WARMUP_CPU_SEC,
     _PHYS_WAIT_T0[0] = 0.0
     # ⚠️ 分母 = CPU 秒总量 + **等待总量**(`runs-1` 次样本间睡眠)。
     #    两者都是玩家真在等的时间 ⇒ 不会冻住也不会提前顶头。
-    _PHYS_TOTAL_SEC[0] = ((_BENCH_HEAD_SEC + warmup_cpu_sec)
-                          + runs * (_BENCH_HEAD_SEC + sample_cpu_sec)
-                          + max(0, runs - 1) * float(gap_sec or 0.0))
+    _PHYS_TOTAL_SEC[0] = quick_benchmark_seconds(warmup_cpu_sec, sample_cpu_sec, runs, gap_sec)
     _run_once(warmup_cpu_sec, 98765)   # 升频/Python 热身，不计成绩
     # ⚠️⚠️ **把这条线程的 CPU 亲和性记下来**。真机实测(红米 K90 Pro Max): 同一台机器、同样开"均衡",
     #    只改"手机帧率上限 / 游戏帧率上限"这两个设定, 物理跑分是 **12617 / 19316 / 21340**(差 69%),

@@ -30,10 +30,14 @@ def main():
     def check_result():
         widgets = list(popup().content.walk())
         body = [w.text for w in widgets if getattr(w, 'text', '')]
-        for expected in ('连续高压测试 360 秒', '第5至355秒，共350秒', '第5至15秒平均',
+        plain = ''.join(body).replace('\n', '')
+        for expected in ('连续 360 秒', '取第 5 至 355 秒计分（共 350 秒）', '第5至15秒平均',
                          '12000 步/秒', '第345至355秒平均', '10800 步/秒', '下降 10.0%',
-                         '最低成绩', '11966', '每10秒平均成绩', '35组 · 步/秒'):
-            assert expected in body, (expected, body)
+                         '每秒采样最低', '11966 步/秒', '每10秒平均成绩（35组，步/秒）',
+                         '末段比首段', '逐行向右读 →'):
+            assert expected in plain, (expected, body)
+        for start in range(5, 355, 50):
+            assert '%d至%d秒' % (start, start+50) in body
         assert body.count('12000') == 34 and body.count('10800') == 1
         assert '14217' not in body and '12685' not in body
         click('成绩曲线')

@@ -9,9 +9,9 @@ def main():
     root, clock, Clock = _boot()
     from kivy.app import App
     from kivy.core.window import Window
-    from kivy.metrics import dp
+    from kivy.metrics import dp, sp
     from kivy.uix.label import Label
-    from danzhu.ui.reports import Results, GOLD, MINT, CORAL
+    from danzhu.ui.reports import Results, GOLD, MINT, CORAL, BLUE, CPU_BAND, RENDER_BAND
     from danzhu.ui.widgets import LandLayer, RotPopup
     from danzhu.config import hex_rgb
 
@@ -31,7 +31,8 @@ def main():
               power_mean=4., power_min=3., power_max=5., ppw=3004)
     runs = [12123, 12325, 13182, 14014, 13886]
     quick = dict(meta, phys_fps=13106, phys_mad=5.39, phys_fps_runs=runs,
-                 avg_frames=261.2, flight_ms=4990, margin=250.5,
+                 avg_frames=261.2, flight_ms=4990, margin=250.5, render_launches=5,
+                 phys_estimate_s=45, phys_gap_s=5., phys_sample_cpu_s=4.,
                  render_fps=368., render_1low=192.9, render_median=347.6,
                  render_10low=239.7, render_p99=213.1, render_p90=266.9,
                  diag=dict(n=20638, win_ms=56100, p50=2.88, jank_n=66, slow_n=1708,
@@ -60,16 +61,39 @@ def main():
             lines = getattr(label._label, '_cached_lines', ()) or ()
             assert len(lines) <= len(label.text.split('\n')), (kind, label.text, len(lines))
         if sequence:
-            nums = [l for l in labels if l.text in set(map(str, sequence)) and len(l.parent.children) == 5]
+            nums = [l for l in labels if l.text in set(map(str, sequence)) and len(l.parent.children) == 6]
             nums.sort(key=lambda l: (-l.y, l.x))
             assert [int(l.text) for l in nums] == list(sequence)
             for i, cell in enumerate(nums):
                 assert abs(cell.y - nums[i//5*5].y) < 1
                 assert abs(cell.x - nums[i%5].x) < 1
+        text = ''.join(l.text for l in labels).replace('\n', '')
+        words = ''.join(text.split())
+        if kind == '快速测试详情':
+            assert '实测56.1秒' in words and '约45秒' in words and '预计' not in text
+            assert '轮间休息5秒' in words and '成绩可能高于高压测试' in words
+            assert '弹珠平均飞行4.99秒，每次模拟平均需261.2步' in words
+            assert 'CPU可完成约250.5次飞行模拟' in words
+            first, second = [next(l for l in labels if name in l.text) for name in ('第一阶段', '第二阶段')]
+            assert first.y > second.y and CPU_BAND != RENDER_BAND
+            assert first.parent._report_rect and second.parent._report_rect
+            head = next(l for l in labels if l.text=='场景')
+            assert not hasattr(head.parent, '_report_rect') and tuple(head.color)[:3] == tuple(hex_rgb(BLUE))
+        if kind == '帧率测试总结':
+            assert '5m25s' in words and '1%Low（全程）' in words and '末次比首次+20.0MB' in words
+            assert not any(x in text for x in ('游戏信息面板', 'RSS', '字节', '应用提交间隔'))
+        if kind == '帧率测试历史':
+            assert '5m25s' in text
+            assert all(labels[0].text.split() == ['12-15', '01:33'] for _, labels, _ in popup._history_rows)
+        if kind == '性能测试':
+            assert '约需100秒' in words and '100秒内' not in words and '连续360秒' in words
         for body in (c for c in popup.content.children if isinstance(c, Results)):
             assert body.height > dp(100)
             assert any(tuple(l.color)[:3] == tuple(hex_rgb(GOLD)) for l in labels)
-            assert any(tuple(l.color)[:3] == tuple(hex_rgb(MINT)) for l in labels)
+            if kind != '性能测试':
+                assert any(tuple(l.color)[:3] == tuple(hex_rgb(MINT)) for l in labels)
+            if kind in ('快速测试详情', '高压测试详情'):
+                assert body.font == sp(14)
             body.scroll_y = 0
             pump()
             assert body.scroll_y <= .01 or body.rows.height <= body.height
@@ -101,6 +125,11 @@ def main():
     pump()
     with patch.object(App,'get_running_app',return_value=SimpleNamespace(layer=layer)):
         cases(layer, Window.height, Window.width)
+    from danzhu.ui.playtest import _duration
+    for seconds, expected in [(0, '0s'), (47, '47s'), (60, '1m0s'), (182.9, '3m2s'),
+                              (3599, '59m59s'), (3600, '1h0m0s'), (3723, '1h2m3s'),
+                              (5999, '1h39m59s'), (6000, '1h40m0s')]:
+        assert _duration(seconds) == expected
     negative = root._hp_body(dict(hp, decay=2.1), history=True)
     assert any(getattr(w, 'text', '')=='下降 2.1%' and tuple(w.color)[:3]==tuple(hex_rgb(CORAL))
                for w in negative.walk())

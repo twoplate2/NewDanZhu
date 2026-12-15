@@ -278,7 +278,7 @@ ui/root.py     :: RootWidget      界面壳   —— 建控件树 / 把事件画
 | `trace_old.json` | 老版行为轨迹（881,166 字节，连跑多遍逐字节相同） |
 | `trace_new.json` | 重构版行为轨迹（**除 `meta.driver` 外与老版逐字节相同**） |
 | `fx_gates.txt` | 老版 `fx_probe.py` 的 **380 条门禁**清单 —— 演出/UI 层的验收标准 |
-| `font_chars.txt` | 字体子集实际覆盖的 1602 个码位 |
+| `font_chars.txt` | 字体子集实际覆盖的 1603 个码位 |
 | `old_selftest.txt` | 老版 `--selftest` 的输出存档 |
 
 ---
@@ -286,7 +286,7 @@ ui/root.py     :: RootWidget      界面壳   —— 建控件树 / 把事件画
 ## ⚠️ 两条硬警告
 
 **1. 字体是裁剪子集，不是完整中文字体。**
-`fonts/NotoSansSC-Medium.otf` 只有 **1602 个码位 / 1444 个汉字**。新写一句 UI 文案，
+`fonts/NotoSansSC-Medium.otf` 只有 **1603 个码位 / 1445 个汉字**。新写一句 UI 文案，
 只要含字库外的字，**真机上就是一个方块**，而桌面（系统字体兜底）截图看不出来。
 老版为此让过 4 次路：「摄氏度」写成「度」、「每瓦跑分」写成「每W跑分」、
 删掉带「群」的脚注、结论「UI 文案别用全角冷门符号」。
