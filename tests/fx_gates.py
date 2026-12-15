@@ -1385,23 +1385,47 @@ def main():
                 pass
         else:
             os.sched_getaffinity = _keep_a
-    _bc = _code_only(bench_src)
-    check("Clock.schedule_interval(_tick_live, 0.5)" in _bc,
-          "两条实时行**共用同一个** 0.5 秒 tick(不是各开一个 Clock 事件)")
-    check("_live.text = _t2" in _bc and "_live_cpu.text = _c2" in _bc,
-          "同一个 tick 里**两行都刷** —— 加了行却忘了刷它 = 那一行是死的, 玩家会当它坏了")
-    check("popup.bind(on_dismiss=_stop_live)" in _bc and "Clock.unschedule(_live_ev)" in _bc
-          and "_live is not None or _live_cpu is not None" in _bc,
-          "⚠️ 关窗必须 `unschedule`, 且判据是**两条行任一存在**就挂上 —— 写死 "
-          "`if _live is not None:` 的话, PC 上没有温度行 ⇒ 定时器**永远不摘**(每开一次面板攒一个)")
-    # ⚠️⚠️ 判据**不许**写成 `"_n_extra += 1" in _bc` —— 那样是**空转的**, 阴性对照当场抓到:
-    #     把**第一处**改成 `_n_extra = 1`(第二处仍是 `+= 1`), 裸 `in` 照样为真 ⇒ 照样绿。
-    #     现在钉「初始化 `= 0`」+「累加**至少两处**」+「**一处裸赋值都不许有**」 ——
-    #     加第三行实时行也不用改判据, 而任何一处写死 `= 1` 都会红。
-    check("_n_extra = 0" in _bc and _bc.count("_n_extra += 1") >= 2
-          and "_n_extra = 1" not in _bc,
-          "实时行的高度预算: 初始化 `= 0` 之后**只准 `+= 1` 累加** —— "
-          "写死 `= 1` 时加第二行不会撑高弹窗, 尾巴被裁")
+    # 实时行改为通过 Results 按纹理高度排版。直接验证计时器、文本和高度，
+    # 不依赖局部变量名或手工统计有多少个 Label。
+    from unittest.mock import Mock, patch
+
+    def live_panel(temp, cpu):
+        owner = types.SimpleNamespace(sfx=Sfx(enabled=False), _build_info=lambda: '',
+                                      _install_fit=lambda *args: None,
+                                      _popup=lambda *args, **kw: WID.RotPopup(**kw),
+                                      _auto_h=lambda *args: UIB.UiMixin._auto_h(None, *args))
+        clock = Mock()
+        with patch.object(BENCH, 'Clock', clock), \
+                patch.object(BENCH, '_live_power_temp_line', side_effect=temp), \
+                patch.object(BENCH, '_live_cpu_freq_line', side_effect=cpu), \
+                patch.object(BENCH, 'open_result', side_effect=lambda popup, *a, **kw: popup):
+            popup = BENCH.BenchMixin._show_startup_info(owner)
+            labels = [l for l in popup.content.walk() if getattr(l, '_reading', None)]
+            for label in labels:
+                label.width = sp(320)
+                label.texture_update()
+            before = sum(l.height for l in labels)
+            timers = clock.schedule_interval.call_args_list
+            for call in timers:
+                call.args[0](.5)
+            for label in labels:
+                label.texture_update()
+            after = sum(l.height for l in labels)
+            popup.dispatch('on_dismiss')
+            return ([c.args[1] for c in timers], [l.text for l in labels],
+                    clock.schedule_interval.return_value.cancel.call_count, after-before)
+
+    _both = live_panel(['温度 30', '温度 31'], ['CPU 6', 'CPU 6\n核 0-5'])
+    _cpu_only = live_panel([''], ['CPU 6', 'CPU 7'])
+    _temp_only = live_panel(['温度 30', '温度 31'], [''])
+    _neither = live_panel([''], [''])
+    check(_both[0] == _cpu_only[0] == _temp_only[0] == [.5] and not _neither[0],
+          "两条实时行共用一个 0.5 秒定时器，均无读数时不启动")
+    check(set(_both[1]) == {'温度 31', 'CPU 6\n核 0-5'} and _cpu_only[1] == ['CPU 7']
+          and _temp_only[1] == ['温度 31'], "同一个定时器必须更新每一项可用读数")
+    check(_both[2] == _cpu_only[2] == _temp_only[2] == 1 and not _neither[2],
+          "只有一项实时读数时也必须在关闭弹窗时停止刷新")
+    check(_both[3] > 0 and len(_both[1]) == 2, "CPU 第二行出现后实时区域必须增高")
 
     # ---- 13c. 帧率默认档 = 「跟随面板最高档」, 且两处真源不许分裂(玩家 2026-09-20 定) ----
     # ⚠️ **新版独有的一条纪律**(老版的默认档是 120), 所以**不与老版 FAIL 集合对账**。

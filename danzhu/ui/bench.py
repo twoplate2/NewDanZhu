@@ -70,7 +70,7 @@ from .widgets import (FpsCurve, RotPopup, SpeedCurve, STAGE_ORDER, _app_version,
 #     不是原地改 —— from-import 拿到的是导入那一刻的 `()` / `None`, 之后永不更新,
 #     下面「字号预热表 N 项」会**恒印 0**(而真值是 48+4=52), 正是本工程反复防的自证失效。
 #     `_PREBAKE_DONE` 是下标原地改的 list, from-import 没有这个问题。
-from .reports import (Results, open_result, style_popup, divider, fit_phrases, wrap_text,
+from .reports import (Results, open_result, divider, fit_phrases, wrap_text, wrap_live_text,
                       BLUE, MINT, GOLD, MUTED, CORAL, AMBER, RENDER_BAND, CPU_BAND)
 from ..bench.sustained import power_stats, score_windows
 from . import winfx
@@ -633,7 +633,7 @@ class BenchMixin(object):
                 cells = [(str(round(groups[k])), GOLD if k in (0, len(groups)-1) else COL_TEXT)
                          for k in range(i, stop)]
                 rows.append([(period, BLUE)] + cells + [''] * (5-len(cells)))
-            body.table(rows, (1.95, 1, 1, 1, 1, 1), striped=True)
+            body.table(rows, (1.95, 1, 1, 1, 1, 1), striped=True, row_headers=True)
         else:
             body.line('首', '末', '末次比首次', **thirds)
             body.line(score(d.get('first')), score(d.get('last')), _change(d.get('decay')), **thirds)
@@ -904,159 +904,104 @@ class BenchMixin(object):
             return 0.0
 
     def _show_startup_info(self):
-        """「启动信息」弹窗: 版本/制作日期 + 音频体检。
-
-        音频体检是给「初次安装必然没声音」那个 bug 用的: 它的**所有候选原因在产物里长得
-        一模一样**(静默 / 不抛异常 / 不留痕), 没有 adb 就只能靠这几行把真值摆出来 ——
-        尤其"音效就绪"报的是**后端真的握着几个 sampleId**, 不是闸门放行了几个(病灶正是
-        两者不等; 只报闸门会显示全绿, 那比不显示更有害)。
-        ⚠️ 逐行分栏, **绝不并成一行**: 实测合并后 658px > 内容区 422px, 会折行而被定高标签
-        裁掉, 玩家看到的是一句缺尾巴的话。
-        ⚠️ 纯只读 —— 这个弹窗**不许**放任何会动音频栈或游戏状态的按钮(那是"绝不软锁"的前提)。"""
-        # ⚠️ 页边距收一档: `padding 16->12` / `spacing 12->8`。
-        #    ⚠⚠ **高度公式(`need`)必须同步改** —— 那里的 `dp(32)` 是 `2×padding`、
-        #       `dp(12)` 是 `spacing`。只改布局不改公式, 弹窗会短一截、把内容裁掉尾巴。
-        #    ⚠️ 只改**这一个**弹窗: 同样两个参数在跑分菜单 / 高压历史里也有, 那两处不动。
-        content = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
-        # 标题是 `跳跳的弹珠机v0.x.x` —— 版本号全工程只在这里出现一次, 正文那行只剩制作时刻。
-        title_lbl = self._fit_line(Label(text=_startup_title(), bold=True, halign='center',
-                                         color=hex_rgb(GOLD) + (1,),
-                                         size_hint_y=None, height=max(dp(30), sp(31))), 20)
-        content.add_widget(title_lbl)
-        rows = []
-        # ⚠️ 这里原来印一行「游戏版本　v0.x.x」, 而上面那个标题就是同一个数 —— 同一屏同一个数
-        #    印两遍。删掉它同时回收一行的高度预算(这块面板行数是有硬预算的)。
-        #    ⚠️ 别再以"诊断时想要一个纯版本字段"为由加回来。
+        """游戏信息与测试菜单共用正文布局。底部操作固定，只有正文可以滚动。"""
+        content = BoxLayout(orientation='vertical')
+        body = Results(size=15)
+        content.add_widget(body)
         try:
-            _info = self._build_info()
+            info = self._build_info()
         except Exception:
-            _info = ""
-        def _mk_lbl(_text, _align, _size='15sp', _h0=26, _markup=False):
-            # ⚠️ 字号与另外两个列表弹窗(跑分历史/每轮次数)统一到 15sp —— 这三个弹窗长得
-            #    几乎一样, 不该用三种字号。
-            """自动撑高的行标签 —— **折行不再等于裁切**。
+            info = ''
+        if info:
+            body.line((info, MUTED), align='center', height=24)
+            body.rule()
 
-            ⚠️ 为什么必须是这个形状: 这块面板栽在"文字被裁掉"上两次了, 根因是**可用宽度取决于
-            设备密度**: 桌面等效宽 540(可用 421px), 而手机密度下等效宽可能只有 360(可用 ~270px),
-            同一条字符串在桌面上不折、在手机上折。所以不能靠"把字符串写短"来躲, 只能让行高跟着
-            实际排版走。绑 width → 先让 Kivy 按可用宽度算出真正的 text_size(text_size 第二位给
-            None 才自动换行), 再把 texture_size[1](排版后的真实高度)写回 height。"""
-            lb = Label(text=_text, font_size=_size, halign=_align, valign='middle',
-                       markup=_markup,          # ⚠️ 温度/功耗 那行要用 markup 给数字上金色
-                       color=hex_rgb(COL_SUB) + (1,), size_hint_y=None, height=dp(_h0))
-            if _markup:
-                lb.bind(width=lambda w, *_: setattr(w, 'text_size', (w.width, None)))
+        def field(name, value, color=COL_TEXT):
+            body.line((name, MUTED), (value, color), align=('left', 'right'),
+                      weights=(1.6, 1), height=24)
+
+        sfx = self.sfx
+        total = getattr(sfx, '_total_ms', 0)
+        # 只有正常摘页才有启动总计。重放只测音频，不能把进程运行时间算进去。
+        if total:
+            field('热启动总耗时' if sfx.cached else '冷启动总耗时', '%.0f ms' % total, GOLD)
+            if sfx._no_audio_ms > 0:
+                field('首屏与音频准备完成', '启动后 %.0f ms' % sfx._no_audio_ms)
+            body.rule()
+            # 原有 bake_ms 包含冷启动缓冲，只显示已有计时，不推算解码时长。
+            field('音频准备耗时', '%.0f ms' % sfx.bake_ms)
+            probe = sfx._ready_winner
+            field('就绪检测超时' if probe == '超时' else '音频就绪检测',
+                  '%.0f ms' % sfx.ready_ms if probe or sfx.ready_ms else '未检测',
+                  CORAL if probe == '超时' else COL_TEXT)
+        try:
+            rows = sfx.audio_detail()
+        except Exception:
+            rows = []
+        for text in rows:
+            if total and text.startswith(('冷启动总耗时', '热启动总耗时', '无音频加载累计耗时')):
+                continue  # 已分栏，日志与重放详情保留完整原文
+            if text.startswith('音效就绪') and '，语音就绪' in text:
+                left, right = text.split('，', 1)
+                body.line(left.replace(' / ', '/'), right, align=('left', 'right'), height=24)
+            elif text.startswith(('音频后端　', '后端重建　')):
+                field(*text.split('　', 1))
             else:
-                fit_phrases(lb)
-            lb.bind(texture_size=lambda w, ts: setattr(w, 'height', max(dp(_h0), ts[1] + dp(4))))
-            return lb
+                body.line(text, height=24)
 
-        try:
-            rows.extend(self.sfx.audio_detail())
-        except Exception:
-            pass
-        if _info:                       # 版本/日期居中
-            content.add_widget(_mk_lbl(_info, 'center'))
-        for _ln in rows:                # 字段行一律左对齐(标签等宽 4 个汉字, 左对齐才排得成一列)
-            content.add_widget(_mk_lbl(_ln, 'left'))
-        # ⚠️ 实时「温度/功耗」行(每 0.5 秒刷新)。
-        #    **读不到就整行不出现** —— 与 `audio_detail()` 里"不适用的行直接不出现"同一条规矩;
-        #    PC 上 `_battery_snapshot()` 恒返回 None ⇒ 自然满足。
-        _live = None
-        _n_extra = 0
-        try:
-            _lt = _live_power_temp_line()
-        except Exception:
-            _lt = ""
-        if _lt:
-            _live = _mk_lbl(_lt, 'left', _markup=True)   # 数字是金色的
-            content.add_widget(_live)
-            _n_extra += 1
-        # ⚠️ 实时「CPU 频率」块 —— **新版独有**(老版没有), 见 `_live_cpu_freq_line` 与
-        #    `changelog/2026-09-19.md` 第 23 条。与上面那行**共用同一个 0.5 秒定时器**,
-        #    不各开一个: 少一个 Clock 事件, 也让"关窗 unschedule"只有一处。
-        #    ⚠️ 它是**多行** Label(每簇一行), 但 `_n_extra` 只当 1 个控件算 ——
-        #       多出来的高度由开窗后的 `_popup_fit_content` 按真实排版兜住(见 1180 行那段注释)。
-        #    ⚠️ 簇结构是静态的(cpuinfo_max_freq 不变) ⇒ **行数开窗后就固定**, 不会越长越高。
-        _live_cpu = None
-        try:
-            _ct = _live_cpu_freq_line()
-        except Exception:
-            _ct = ""
-        if _ct:
-            _live_cpu = _mk_lbl(_ct, 'left', _markup=True)
-            content.add_widget(_live_cpu)
-            _n_extra += 1
+        # 仍然只开一个 0.5 秒定时器。CPU 各组的利用率第一次采样后才出现，
+        # 直接按真实纹理高度排版，不能拿第一帧的行数限制以后所有帧。
+        def arrange(label, *_):
+            if label.width >= dp(80):
+                label.text = wrap_live_text(label._reading, label.width - dp(3), label.font_size)
+
+        live = []
+        for read in (_live_power_temp_line, _live_cpu_freq_line):
+            try:
+                text = read()
+            except Exception:
+                continue
+            if not text:
+                continue
+            if not live:
+                body.rule()
+            label = Label(text=text, font_size=body.font, markup=True, halign='left',
+                          valign='middle', size_hint_y=None, color=hex_rgb(MUTED)+(1,))
+            label._reading = text
+            label.bind(width=arrange)
+            body.rows.add_widget(self._auto_h(label, dp(24), dp(2)))
+            live.append((read, label))
+
         ok_btn = Button(text='确定', font_size='17sp', bold=True,
                         background_normal='', background_color=hex_rgb(COL_BTN) + (1,),
                         size_hint_y=None, height=dp(52))
-        # 「重放冷启动」: 不丢存档地按需复现"初次安装那种局"(见 `_replay_cold_start`)。
-        # 玩家提的 —— 那个 bug 一年犯一次、"关掉重开"就自愈, 想抓现场只能卸载重装,
-        # 而卸载会清掉余额/轮次。它不新建 Sfx 对象, 所以不碰任何接线, 也不动游戏状态。
-        # 「保存加载日志」: **已放回版面**(单独占一行)。
-        #    ⚠️⚠️ 这是**有意偏离老版**, 不是还原缺陷 —— 老版自 v0.8.66 起把它藏了
-        #       (见 `tests/recon/10_*.json`), 新版原先原样跟着藏。
-        #       2026-09-20 玩家要它回来: 它是导出启动日志的**唯一入口**, 而启动日志里那些行
-        #       (球纹理分块烘焙 / 音频体检 / 字体预热) **只存在于内存**(`boot._BOOT_LOG`),
-        #       不点这个按钮就永远拿不到 ⇒ 真机上没法验证"摊平尖峰"那类改动。
-        #    ⚠️ 它**不违反**这个弹窗的铁律(不许放会动音频栈或游戏状态的按钮):
-        #       这个按钮**只写文件** —— 不碰 Sfx、不碰音频栈、不碰游戏状态, 连读都只读一次快照。
-        #    ⚠️ 放在 `_btn_row` **之前**: `_btn_row` 里的「确定」要留在最下沿。
         log_btn = Button(text='保存加载日志', font_size='17sp', bold=True,
                          background_normal='', background_color=hex_rgb(COL_BTN) + (1,),
                          size_hint_y=None, height=dp(52))
         replay_btn = Button(text='重放冷启动', font_size='17sp', bold=True,
                             background_normal='', background_color=hex_rgb(COL_BTN) + (1,),
                             size_hint_y=None, height=dp(52))
-        # ⚠️ 按钮区是**并排一行**, 左右顺序由 `_btn_row` 里的 add 顺序决定(重放左、确定右)。
-        #    ⚠️ 并排之后每个按钮只剩约半宽 ⇒ 接进单行自适应(窄屏/大字号下自动缩字,
-        #       而不是"盖到隔壁按钮上" —— Kivy 的 Button 不换行也不缩)。
         _btn_row = BoxLayout(orientation="horizontal", size_hint_y=None,
                              height=dp(52), spacing=dp(8))
-        self._install_fit(replay_btn, ok_btn)
+        self._install_fit(log_btn, replay_btn, ok_btn)
         _btn_row.add_widget(replay_btn)
         _btn_row.add_widget(ok_btn)
         content.add_widget(log_btn)
         content.add_widget(_btn_row)
-        # ⚠️ 高度必须**按内容算**: 实测弹窗内容区 = 弹窗高 − 44px(Kivy 标题栏, 即使 title=''
-        #    也吃), 每行 38px(行高 26 + spacing 12)。写死高度的话加一行就会被裁掉尾巴。
-        n_lbl = 1 + (1 if _info else 0) + len(rows) + _n_extra    # ⚠️ 那块面板有硬预算
-        # ⚠️ `n_btn` 数的是**按钮行数**(不是按钮个数):「重放冷启动」+「确定」并排算一行,
-        #    「保存加载日志」单独一行 ⇒ **两行**。少算一行, 弹窗就短一截、把按钮裁掉。
-        n_btn = 2
-        need = (dp(30) + dp(26) * (n_lbl - 1) + dp(52) * n_btn + dp(24)
-                + dp(8) * (n_lbl + n_btn - 1))      # ⚠️ dp(24)=2×padding、dp(8)=spacing,
-                                                    #    与上面那行 BoxLayout **必须成对改**
-        popup = self._popup(0.84, need + dp(64), title='', content=content,
+        popup = self._popup(.92, 460, title=_startup_title(), content=content,
                             auto_dismiss=True, separator_height=0)
-        style_popup(popup)
-        # ⚠️ 实时行的定时器: **弹窗一关就必须 unschedule** —— 否则它会一直跑下去
-        #    (每开一次面板再攒一个), 而它每 0.5 秒要 `registerReceiver` 一次(还要读 3 个
-        #    sysfs 取 CPU 频率)。两条实时行**共用这一个 tick**, 所以这里只有一处 unschedule。
-        if _live is not None or _live_cpu is not None:
-            def _tick_live(_dt):
-                if _live is not None:
+        if live:
+            def refresh(_dt):
+                for read, label in live:
                     try:
-                        _t2 = _live_power_temp_line()
-                        if _t2:
-                            _live.text = _t2
+                        text = read()
+                        if text and text != label._reading:
+                            label._reading = text
+                            arrange(label)
                     except Exception:
                         pass
-                if _live_cpu is not None:
-                    try:
-                        _c2 = _live_cpu_freq_line()
-                        if _c2:
-                            _live_cpu.text = _c2
-                    except Exception:
-                        pass
-            _live_ev = Clock.schedule_interval(_tick_live, 0.5)
-
-            def _stop_live(*_a):
-                try:
-                    Clock.unschedule(_live_ev)
-                except Exception:
-                    pass
-            popup.bind(on_dismiss=_stop_live)
+            event = Clock.schedule_interval(refresh, .5)
+            popup.bind(on_dismiss=lambda *_: event.cancel())
         ok_btn.bind(on_release=lambda *_: popup.dismiss())
         replay_btn.bind(on_release=lambda *_: (popup.dismiss(), self._bench_menu_run(self._replay_cold_start)))
         # ⚠️ 提示**不弹新弹窗**(这里已经在弹窗里了, 叠一个必然出岔子): 照抄 `_save_power_log`
@@ -1073,11 +1018,7 @@ class BenchMixin(object):
                 pass
             return _ok
         log_btn.bind(on_release=_on_save_log)
-        popup.open()
-
-        # 上面那个高度是**按单行估的**; 一旦有行折了(设备越窄越容易折), 内容就比弹窗高。
-        # 所以开完再按**真实排版高度**对一次 —— 这样"折行"永远只让弹窗长高, 不会把内容顶出去。
-        self._popup_fit_content(popup, content)
+        return open_result(popup, body, _btn_row, width=.92, title_size=20, title_color=GOLD)
 
     def _show_replay_detail(self):
         """「重放冷启动」完成后点屏幕: 把**详细统计**摆出来(带确认按钮的独立窗口)。
@@ -4835,7 +4776,7 @@ class BenchMixin(object):
                   ('平均差系数 ' + ('—' if mad is None else '%.2f%%' % mad), MINT), height=22)
         if runs:
             body.table([['各轮成绩：' if i == 0 else ''] + runs[i:i+5] for i in range(0, len(runs), 5)],
-                       (1.75, 1, 1, 1, 1, 1))
+                       (1.75, 1, 1, 1, 1, 1), row_headers=True)
         gap, sample = d.get('phys_gap_s'), d.get('phys_sample_cpu_s')
         if n > 1 and gap and sample:
             body.note('每轮按 %g 秒 CPU 时间计分，轮间休息 %g 秒。' % (sample, gap))

@@ -7,6 +7,7 @@ from kivy.core.window import Window
 from kivy.graphics import Color, Rectangle
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 
@@ -111,6 +112,26 @@ def wrap_text(text, width, size):
     return '\n'.join(lines)
 
 
+def wrap_live_text(text, width, size):
+    """实时读数的颜色标签没有宽度。需要换行时保留完整的核号、频率和百分比。"""
+    lines = []
+    for line in text.splitlines():
+        def fits(value):
+            plain = re.sub(r'\[/?color[^\]]*\]', '', value)
+            return text_px(plain, size) <= width
+        if fits(line):
+            lines.append(line)
+            continue
+        current = ''
+        for part in re.split(r'(?<=，)|(?<!　)(?=　)', line):
+            if current and not fits(current + part):
+                lines.append(current.strip())
+                current = ''
+            current += part if current else part.lstrip()
+        lines.append(current.strip())
+    return '\n'.join(lines)
+
+
 def _widths(room, weights, minimum):
     """先满足列宽比例。个别列不够时借用同行的余量。"""
     widths = [room * w / sum(weights) for w in weights]
@@ -144,6 +165,7 @@ class Results(ScrollView):
         super().__init__(do_scroll_x=False, bar_width=dp(3), always_overscroll=False,
                          bar_color=hex_rgb(BLUE)+(.85,), bar_inactive_color=hex_rgb(LINE)+(.8,))
         self.font = sp(size)
+        self.preferred_width = 0
         self.rows = BoxLayout(orientation='vertical', size_hint_y=None)
         self.rows.bind(minimum_height=self.rows.setter('height'))
         self.add_widget(self.rows)
@@ -160,6 +182,7 @@ class Results(ScrollView):
             row.add_widget(label)
         original = [label.text for label in labels]
         minimum = [text_px(t, self.font) + 2 for t in original]
+        self.preferred_width = max(self.preferred_width, sum(minimum) + row.spacing * (len(cells)-1))
 
         def layout(*_):
             room = row.width - row.spacing * (len(cells) - 1)
@@ -169,7 +192,12 @@ class Results(ScrollView):
             # 长设备名、时刻等放不进同一行时，让每一项独占一行。
             stack = len(cells) == 2 and sum(minimum) > room
             row.orientation = 'vertical' if stack else 'horizontal'
-            for label, text, width in zip(labels, original, widths):
+            for i, (label, text, width) in enumerate(zip(labels, original, widths)):
+                # 两项放不下时，第二行也从左侧开始，避免一左一右的阶梯。
+                if stack:
+                    label.halign = 'left'
+                else:
+                    label.halign = align if isinstance(align, str) else align[i]
                 label.width = room + row.spacing if stack else width
                 label.text = wrap_text(text, label.width - 2, self.font)
                 label.text_size = (label.width, None)
@@ -205,42 +233,71 @@ class Results(ScrollView):
         row.bind(pos=update, size=update)
         self.rows.add_widget(row)
 
-    def table(self, rows, weights, *, striped=False):
-        """所有行共用列宽。极窄屏或大字号时，表格可横向滚动，保留完整数字。"""
+    def table(self, rows, weights, *, striped=False, row_headers=False):
+        """短表统一量列宽。成绩数字必须完整显示，不能靠横向拖动找最后一列。"""
         gap = dp(3)
-        grid = BoxLayout(orientation='vertical', size_hint=(None, None))
+        grid = BoxLayout(orientation='vertical', size_hint_y=None)
         grid.bind(minimum_height=grid.setter('height'))
-        labels = []
-        minimum = [0] * len(weights)
+        columns = len(weights)
+        minimum = [0] * columns
+        data = []
         for i, cells in enumerate(rows):
-            row = BoxLayout(size_hint_y=None, height=dp(20), spacing=gap)
+            row = FloatLayout(size_hint_y=None)
             if striped and i % 2 == 0:
                 shade(row, ALT)
-            current = []
+            entries = []
             for j, cell in enumerate(cells):
                 label = _label(cell, self.font, 'center')
+                label.size_hint_y = None
                 label.texture_update()
-                minimum[j] = max(minimum[j], label.texture_size[0]+2)
-                row.height = max(row.height, label.texture_size[1])
+                minimum[j] = max(minimum[j], label.texture_size[0] + 2)
+                entries.append((label, label.text))
                 row.add_widget(label)
-                current.append(label)
-            labels.append(current)
+            data.append((row, entries))
             grid.add_widget(row)
-        view = ScrollView(do_scroll_y=False, size_hint_y=None, always_overscroll=False,
-                          bar_width=dp(2))
-        view.add_widget(grid)
+        natural = sum(minimum) + (columns-1)*gap
+        self.preferred_width = max(self.preferred_width, natural)
+
         def layout(*_):
-            space = gap * (len(weights)-1)
-            grid.width = max(view.width, sum(minimum)+space)
-            view.do_scroll_x = grid.width > view.width + 1
-            view.height = grid.height + (dp(3) if view.do_scroll_x else 0)
-            widths = _widths(grid.width-space, weights, minimum)
-            for cells in labels:
-                for label, width in zip(cells, widths):
-                    label.width = width
-        view.bind(width=layout)
-        grid.bind(height=layout)
-        self.rows.add_widget(view)
+            width = grid.width
+            if width < dp(80):
+                return
+            separate = row_headers and natural > width
+            first = 1 if separate else 0
+            # 正常为时间段和 5 个成绩同行；大字号先将时间段移到数字上方。
+            # 连 5 个数字也排不下时按整格换行，保持从左到右的顺序。
+            count = columns - first
+            if separate:
+                cell_width = max(minimum[1:])
+                count = max(1, min(count, int((width+gap)/(cell_width+gap))))
+                widths = [(width - (count-1)*gap)/count] * count
+            else:
+                widths = _widths(width - (columns-1)*gap, weights, minimum)
+            for row, entries in data:
+                bands = []
+                if separate:
+                    bands.append((entries[:1], [width]))
+                for start in range(first, len(entries), count):
+                    bands.append((entries[start:start+count], widths))
+                placed = []
+                y = 0
+                for cells, sizes in bands:
+                    x, height = 0, dp(20)
+                    for (label, original), size in zip(cells, sizes):
+                        label.width = size
+                        label.text = wrap_text(original, size-2, self.font)
+                        label.texture_update()
+                        height = max(height, label.texture_size[1])
+                        placed.append((label, x, y))
+                        x += size + gap
+                    for label, _ in cells:
+                        label.height = height
+                    y += height
+                row.height = y
+                for label, x, top in placed:
+                    label.pos_hint = {'x': x/width, 'top': 1-top/y}
+        grid.bind(width=layout)
+        self.rows.add_widget(grid)
         layout()
 
 
@@ -258,11 +315,17 @@ def open_result(popup, body, buttons, *, width=.90, pad=10, title_size=19, title
         vw, vh = Window.size
         if getattr(layer, 'angle', 0):
             vw, vh = vh, vw
-        popup.width = vw * width
+        # Popup 自带一层内边距，之外才是 content.padding。按实际字体和数值
+        # 测得的行宽留出正文空间，给滚动条和取整留余量，再决定两侧边距。
+        grid = content.parent.parent
+        inset = grid.padding[0] + grid.padding[2]
+        target = body.preferred_width + dp(6)
+        popup.width = min(vw * .96, max(vw * width, target + inset + dp(2*pad)))
+        side = max(dp(2), min(dp(pad), (popup.width - inset - target)/2))
+        content.padding = (side, dp(1), side, dp(7))
         popup.title_size = fit_font_size(popup.title, sp(title_size), popup.width - dp(48))
         # 不用上次布局的 content.height 反推本次所需高度。
         container = content.parent
-        grid = container.parent
         chrome = grid.padding[1] + grid.padding[3] + sum(
             c.height for c in grid.children if c is not container)
         popup.height = min(vh * .95, content.minimum_height + chrome + body.rows.height + dp(1))

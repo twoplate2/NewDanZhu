@@ -1265,8 +1265,6 @@ def _live_cpu_freq_line():
         #    它和「几个核」是同一件事的两面, 单独占一行白吃一块高度。
         #    ⚠️ 分隔用**全角空格**、不用 ASCII 空格: 夹在汉字/全角括号之间时 ASCII 空格太窄,
         #       会挤成「1+3+4可跑核」; 本行其它分隔(`核　%s`)也都是全角。
-        #    ⚠️ 折行**不会裁切**: `_mk_lbl` 自动撑高, 且开窗后 `_popup_fit_content` 按**真实
-        #       排版**重算弹窗高度 —— 窄屏(等效 360 / 系统字体 1.3 倍)上这行折成两句是允许的。
         _aff = ""
         try:
             _a = sorted(os.sched_getaffinity(0))
@@ -1289,7 +1287,9 @@ def _live_cpu_freq_line():
             #    (同一原则的另两次应用: 09-19「上限频率是常量 ⇒ 不上金色」;
             #     09-20「利用率是活变量 ⇒ 上金色」—— 后者顺手把上限那半截整个删了。)
             _aff = "　　可跑核 %s" % ",".join(_segs)
-        _lines = ["CPU：[color=%s]%d[/color] 核　%s%s" % (_GOLD_MK, _n, _shape, _aff)]
+        # 同组的 6 核只显示一次；有多组时保留 1+3+4 等分组信息。
+        _groups = "　" + _shape if len(_grp) > 1 else ""
+        _lines = ["CPU：[color=%s]%d[/color] 核%s%s" % (_GOLD_MK, _n, _groups, _aff)]
         _any = False
         # 走**降级链**采一次: `(逐核数值, 口径, 状态)`。整块只采一次(不是每簇一次),
         # 各读各的会把窗口错开, 同一屏上三行其实是三个不同时刻。
@@ -1326,11 +1326,11 @@ def _live_cpu_freq_line():
                 _ut = ""
             if _cur:
                 _any = True
-                _lines.append("　核 %s　[color=%s]%d[/color]M%s"
+                _lines.append("核 %s　[color=%s]%d[/color]M%s"
                               % (_rng, _GOLD_MK, _cur // 1000, _ut))
             else:
                 # 当前频率读不到 ⇒ 频率位写 `--`, 不编一个数出来(同一条规矩)。
-                _lines.append("　核 %s　--%s" % (_rng, _ut))
+                _lines.append("核 %s　--%s" % (_rng, _ut))
         if not _any:
             return ""                                # 一个当前频率都没有 ⇒ 不印半张表充数
         return "\n".join(_lines)

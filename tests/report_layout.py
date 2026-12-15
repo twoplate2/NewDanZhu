@@ -35,9 +35,13 @@ def main():
                  phys_estimate_s=45, phys_gap_s=5., phys_sample_cpu_s=4.,
                  render_fps=368., render_1low=192.9, render_median=347.6,
                  render_10low=239.7, render_p99=213.1, render_p90=266.9,
-                 diag=dict(n=20638, win_ms=56100, p50=2.88, jank_n=66, slow_n=1708,
-                           worst=[[14.47,'飞行']], groups={'装杯':(9572,), '飞行':(8591,), '待机':(2028,)},
-                           slow_groups=[('装杯',909),('飞行',567),('待机',190)]))
+                 diag=dict(n=20713, win_ms=56164, p50=1000/348, jank_n=19, slow_n=1802,
+                           worst=[[1000/81.6,'飞行']],
+                           groups={'装杯':(9492,), '飞行':(8677,), '待机':(2086,),
+                                   '蓄力':(180,), '落袋':(278,)},
+                           jank_groups=[('装杯',17),('飞行',2)],
+                           slow_groups=[('装杯',868),('飞行',698),('待机',196),('蓄力',16),('落袋',24)]),
+                 battery_start_c=36., battery_end_c=36.)
     fps = dict(meta, duration_s=325, reason='user', shots=45,
                settings=dict(current_fps_window_s=10, bet=100, rtp=3.6),
                metrics=dict(average_fps=162.97, low_1pct_fps=141.56, frame_count=63585,
@@ -60,17 +64,27 @@ def main():
             assert tw <= label.width+1 and th <= label.height+1, (kind, label.text, label.size, (tw, th))
             lines = getattr(label._label, '_cached_lines', ()) or ()
             assert len(lines) <= len(label.text.split('\n')), (kind, label.text, len(lines))
+        normal_portrait = w >= dp(360) and h >= dp(780) and sp(1) <= dp(1)*1.01
         if sequence:
+            # 旧检查只量了 Label，最后一个数虽然没超出自己的格子，却在滚动区域外。
+            body = next(c for c in popup.content.children if isinstance(c, Results))
+            assert all(not getattr(c, 'do_scroll_x', False) for c in body.walk())
             nums = [l for l in labels if l.text in set(map(str, sequence)) and len(l.parent.children) == 6]
             nums.sort(key=lambda l: (-l.y, l.x))
             assert [int(l.text) for l in nums] == list(sequence)
             for i, cell in enumerate(nums):
+                assert cell.x >= body.rows.x-1 and cell.right <= body.rows.right+1, (kind, cell.text)
                 assert abs(cell.y - nums[i//5*5].y) < 1
                 assert abs(cell.x - nums[i%5].x) < 1
         text = ''.join(l.text for l in labels).replace('\n', '')
         words = ''.join(text.split())
         if kind == '快速测试详情':
-            assert '实测56.1秒' in words and '约45秒' in words and '预计' not in text
+            assert all(t in words for t in ('蓄力','落袋','1802帧（8.70%）','全程电池温度'))
+            if normal_portrait:
+                for term in ('自动发射', '平均飞行', '慢帧（低于', '这段时间内'):
+                    label = next(l for l in labels if term in l.text)
+                    assert label.parent.orientation == 'horizontal' and '\n' not in label.text, label.text
+            assert '实测56.2秒' in words and '约45秒' in words and '预计' not in text
             assert '轮间休息5秒' in words and '成绩可能高于高压测试' in words
             assert '弹珠平均飞行4.99秒，每次模拟平均需261.2步' in words
             assert 'CPU可完成约250.5次飞行模拟' in words
@@ -90,7 +104,13 @@ def main():
         for body in (c for c in popup.content.children if isinstance(c, Results)):
             assert body.height > dp(100)
             assert any(tuple(l.color)[:3] == tuple(hex_rgb(GOLD)) for l in labels)
-            if kind != '性能测试':
+            if normal_portrait and kind in ('快速测试详情','高压测试详情','性能测试','游戏信息'):
+                assert body.rows.height <= body.height+1, (kind, body.rows.height, body.height)
+            if kind == '游戏信息':
+                assert '音频准备耗时1190ms' in words and '启动后2420ms' in words
+                assert '音频就绪检测2ms' in words and '冷启动总耗时2422ms' in words
+                assert '无音频加载' not in words and '音效就绪：101/101' in words
+            if kind not in ('性能测试', '游戏信息'):
                 assert any(tuple(l.color)[:3] == tuple(hex_rgb(MINT)) for l in labels)
             if kind in ('快速测试详情', '高压测试详情'):
                 assert body.font == sp(14)
@@ -111,11 +131,29 @@ def main():
         check('成绩曲线', lambda:root._show_score_curve(hp), host, w, h)
         check('帧率上限设定', root._show_fps_cap_settings, host, w, h)
         check('性能测试', root._show_bench_menu, host, w, h)
-        check('游戏信息', root._show_startup_info, host, w, h)
+        from danzhu.audio.bus import Sfx
+        audio = Sfx(enabled=False)
+        audio.out = SimpleNamespace(mode='named', name='SoundPool')
+        audio.backend_count = lambda: 101
+        audio._expected, audio._n_bank = 101, 40
+        audio.named = {str(i) for i in range(40)} | {'voice_'+str(i) for i in range(61)}
+        audio._total_ms, audio._no_audio_ms = 2422, 2420
+        audio.bake_ms, audio.ready_ms = 1190, 2
+        with patch.object(root, 'sfx', audio), \
+                patch('danzhu.ui.bench._live_power_temp_line', return_value='温度：36.0 度'), \
+                patch('danzhu.ui.bench._live_cpu_freq_line',
+                      return_value='CPU：[color=ffcc22]6[/color] 核　　可跑核 0-5\n'
+                                   '核 0-5　[color=ffcc22]3200[/color]M，频率利用[color=ffcc22]100.0[/color]%') as cpu:
+            check('游戏信息', root._show_startup_info, host, w, h)
+            count = cpu.call_count
+            pump()
+            pump()
+            assert count > 1 and cpu.call_count == count
+
         check('轮次设置', root._show_round_settings, host, w, h)
         print('PASS:', w, h, '11 windows')
 
-    for width, height in ((320,568),(360,640),(540,960)):
+    for width, height in ((320,568),(360,640),(360,780),(540,960)):
         Window.size = (int(dp(width)),int(dp(height)))
         pump()
         cases(Window, *Window.size)
