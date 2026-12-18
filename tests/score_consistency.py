@@ -56,7 +56,7 @@ def main():
         record = run(grain, battery)
         assert record['power_mean'] == 4. and record['ppw'] == 3000
         assert record['power_n'] == 1750 and record['power_max'] == 8.
-        assert '每W跑分：30 分' in shown()
+        assert '每W跑分：6 分' in shown()
         click('关闭')
     root._load_hp_history()
     record = root.hp_history[-1]
@@ -80,7 +80,7 @@ def main():
         assert root._hp_battery['ppw'] == 3000 and root._hp_battery['power_mean'] == 4.
         assert record == original
     click('返回')
-    assert popup() is parent and '每W跑分：30 分' in shown()
+    assert popup() is parent and '每W跑分：6 分' in shown()
     click('关闭')
     for flag in (1, None):
         flags = list(battery)

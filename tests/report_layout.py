@@ -69,6 +69,8 @@ def main():
             # 旧检查只量了 Label，最后一个数虽然没超出自己的格子，却在滚动区域外。
             body = next(c for c in popup.content.children if isinstance(c, Results))
             assert all(not getattr(c, 'do_scroll_x', False) for c in body.walk())
+            if kind == '多核分数':
+                assert all(row.right <= body.rows.right-body.bar_width for row in body.rows.children)
             nums = [l for l in labels if l.text in set(map(str, sequence)) and len(l.parent.children) == 6]
             nums.sort(key=lambda l: (-l.y, l.x))
             assert [int(l.text) for l in nums] == list(sequence)
@@ -78,10 +80,11 @@ def main():
                 assert abs(cell.x - nums[i%5].x) < 1
         text = ''.join(l.text for l in labels).replace('\n', '')
         words = ''.join(text.split())
+        assert '计1分' not in words and '与高压测试使用相同的弹珠算法' not in words
         if kind == '快速分数':
-            assert '11358分' in words and '1135796' not in words
+            assert '2272分' in words and '1135796' not in words
         if kind == '多核分数':
-            assert '289621分' in words and '281000分' in words
+            assert '27249分' in words and '24161分' in words
         if kind == '快速测试详情':
             assert all(t in words for t in ('蓄力','落袋','1802帧（8.70%）','全程电池温度'))
             if normal_portrait:
@@ -134,14 +137,16 @@ def main():
         check('帧率测试总结', lambda:root._show_playtest_detail(fps), host, w, h)
         check('成绩曲线', lambda:root._show_score_curve(hp), host, w, h)
         from danzhu.bench.native_hp import ENGINE
-        points = [289604 + i for i in range(35)]
+        raw = [145091, 143882, 144675, 143842, 142656] + list(range(136000,136030))
+        points = [round(x/5) for x in raw]
         multi = dict(hp, engine=ENGINE, mode='multi', workers=16, worker_usage=99.9,
-                     mean=28962051, min=28100000, group_means=[x*100 for x in points])
+                     mean=13624400, min=12080400, group_means=[x*100 for x in raw],
+                     device='2201123C / Android 15', time='2026-12-18 23:43')
         check('多核分数', lambda:root._show_hp_detail(multi), host, w, h, points)
         new_quick = dict(quick, phys_engine=ENGINE, phys_fps=1135796, phys_sample_wall_s=4,
                          phys_fps_runs=[1138184,1133407,1130000,1139900,1137500])
         check('快速分数', lambda:root._show_bench_detail(new_quick), host, w, h,
-              [11382,11334,11300,11399,11375])
+              [2276,2267,2260,2280,2275])
         check('帧率上限设定', root._show_fps_cap_settings, host, w, h)
         check('性能测试', root._show_bench_menu, host, w, h)
         from danzhu.audio.bus import Sfx

@@ -31,19 +31,20 @@ def main():
         widgets = list(popup().content.walk())
         body = [w.text for w in widgets if getattr(w, 'text', '')]
         plain = ''.join(body).replace('\n', '')
-        for expected in ('连续 360 秒', '取第 5 至 355 秒计分（共 350 秒）', '第5至15秒平均',
-                         '12000 分', '第345至355秒平均', '10800 分', '下降 10.0%',
-                         '每秒采样最低', '11966 分', '每10秒平均成绩（35组，分）',
+        assert '取第 5 至 355 秒计分' not in plain and '连续 360 秒' not in plain
+        for expected in ('第5至15秒平均',
+                         '2400 分', '第345至355秒平均', '2160 分', '下降 10.0%',
+                         '每秒采样最低', '2393 分', '每10秒平均成绩（35组，分）',
                          '末段比首段', '逐行向右读 →'):
             assert expected in plain, (expected, body)
         for start in range(5, 355, 50):
             assert '%d至%d秒' % (start, start+50) in body
-        assert body.count('12000') == 34 and body.count('10800') == 1
+        assert body.count('2400') == 34 and body.count('2160') == 1
         assert '14217' not in body and '12685' not in body
         click('成绩曲线')
         curve, = [w for w in popup().content.walk() if isinstance(w, SpeedCurve)]
         assert curve._score_range == (5., 355.)
-        assert curve._v == [12000.] * 34 + [10800.]
+        assert curve._v == [2400.] * 34 + [2160.]
         assert len([e for e in curve.canvas.children if isinstance(e, Ellipse)]) == 35
         assert not any('原始数据' in getattr(w, 'text', '') for w in popup().content.walk())
         assert popup().top <= Window.height + 1
