@@ -446,7 +446,7 @@ def _alloc_probe(cpu_seconds=0.05, blocks=_PROBE_BLOCKS):
     return _best
 
 
-def _freq_sampler_start(win=None):
+def _freq_sampler_start(win=None, *, use_pin=True):
     """起一个主频采样线程, 返回 `(频率列表, 停止标志)`。
 
     高压测试传入 `win` 时按绝对墙钟 1Hz 采集: 目标时刻是 `win[0] + 0, 1, 2...`, 读 sysfs 的耗时
@@ -482,7 +482,8 @@ def _freq_sampler_start(win=None):
             # 一次读全, 频率曲线与逐核统计共用, 不重复读 sysfs。
             _cores = _cpufreq_cores()
             # 只统计跑分核; 锁核失败或读不到时才退回全体取最大值。
-            _pin = set(_BENCH_CPU_PIN.get("actual") or ())
+            # 多核没有绑核，不能沿用之前单核测试留下的核号。
+            _pin = set(_BENCH_CPU_PIN.get("actual") or ()) if use_pin else set()
             _sel = [_cm for _ci, _cm, _ca in _cores if (not _pin) or (int(_ci) in _pin)]
             if not _sel:
                 _sel = [_cm for _ci, _cm, _ca in _cores]

@@ -7,13 +7,14 @@ from pathlib import Path
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.hp_board import header, powers
 from danzhu.geo import build_geo
 from danzhu.physics import advance_flight, launch_ball
-from danzhu.bench.native_hp import benchmark_sustained, comparison, ENGINE, library, quick_retention
+from danzhu.bench.native_hp import benchmark_sustained, library
 
 
 class Neutral:
@@ -53,6 +54,17 @@ class TestHP(unittest.TestCase):
             self.assertEqual(len(cpu), workers)
             self.assertTrue(all(x > 0 for x in cpu))
 
+    def test_frequency_scope(self):
+        from danzhu.platform import benchcpu as cpu
+        cores = [(0, 1800, 0), (1, 3200, 0)]
+        with patch.dict(cpu._BENCH_CPU_PIN, actual=[0]), \
+                patch.object(cpu, '_cpufreq_cores', return_value=cores), \
+                patch.object(cpu, 'BackgroundThread') as thread:
+            for use_pin, expected in ((True, 1800), (False, 3200)):
+                values, _ = cpu._freq_sampler_start([1., 1.], use_pin=use_pin)
+                thread.call_args.kwargs['target']()
+                self.assertEqual(values, [expected])
+
     def test_quick(self):
         from danzhu.platform.benchcpu import benchmark_trajectories
         progress = []
@@ -64,22 +76,6 @@ class TestHP(unittest.TestCase):
         self.assertGreater(flights, 0)
         self.assertTrue(180 < frames/flights < 366)
         self.assertEqual(len(cpu), 2)
-
-    def test_match(self):
-        single = dict(engine=ENGINE, mode='single', device='a', time='a', workers=1,
-                      sec=360, mean=100, group_means=[100]*35, group_sec=10)
-        multi = dict(single, mode='multi', workers=8, mean=600, group_means=[600]*32+[400]*3)
-        quick = dict(phys_engine=ENGINE, device='a', time='b', phys_fps=125, phys_runs=5)
-        self.assertEqual(quick_retention(single, [quick])['percent'], 80)
-        self.assertIsNone(quick_retention(single, [dict(quick, phys_engine=None)]))
-        self.assertIsNone(quick_retention(multi, [quick]))
-        invalid = [dict(single, engine=None), dict(single, device='b'), dict(single, sec=300)]
-        self.assertIsNone(comparison(multi, invalid))
-        forward = comparison(multi, [single, *invalid])
-        self.assertEqual(forward, comparison(single, [multi]))
-        self.assertEqual((forward['speedup'], forward['efficiency'], forward['tail_speedup']),
-                         (6., 75., 4.))
-
 
 if __name__ == '__main__':
     unittest.main()

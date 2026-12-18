@@ -33,18 +33,18 @@ def main():
         plain = ''.join(body).replace('\n', '')
         assert '取第 5 至 355 秒计分' not in plain and '连续 360 秒' not in plain
         for expected in ('第5至15秒平均',
-                         '2400 分', '第345至355秒平均', '2160 分', '下降 10.0%',
-                         '每秒采样最低', '2393 分', '每10秒平均成绩（35组，分）',
+                         '1200 分', '第345至355秒平均', '1080 分', '下降 10.0%',
+                         '每秒采样最低', '1197 分', '每10秒平均成绩（35组，分）',
                          '末段比首段', '逐行向右读 →'):
             assert expected in plain, (expected, body)
         for start in range(5, 355, 50):
             assert '%d至%d秒' % (start, start+50) in body
-        assert body.count('2400') == 34 and body.count('2160') == 1
+        assert body.count('1200') == 34 and body.count('1080') == 1
         assert '14217' not in body and '12685' not in body
         click('成绩曲线')
         curve, = [w for w in popup().content.walk() if isinstance(w, SpeedCurve)]
         assert curve._score_range == (5., 355.)
-        assert curve._v == [2400.] * 34 + [2160.]
+        assert curve._v == [1200.] * 34 + [1080.]
         assert len([e for e in curve.canvas.children if isinstance(e, Ellipse)]) == 35
         assert not any('原始数据' in getattr(w, 'text', '') for w in popup().content.walk())
         assert popup().top <= Window.height + 1
@@ -90,24 +90,26 @@ def main():
             patch.object(B, 'benchmark_sustained', side_effect=sample):
         root._run_hp_test()
         pump()
-    def check_ratio():
+    def check_summary(workers):
         text = ''.join(getattr(w, 'text', '') for w in popup().content.walk()).replace('\n', '')
-        assert '多核平均加速倍数' in text and text.count('6.00 倍') == 2, text
-        assert '75.0%' in text and '8 个计算线程' in text
+        assert all(t not in text for t in ('加速倍数', '并行效率', '再完成一次', '保持率',
+                                           '第 325 至 355 秒平均', '不计算每W跑分')), text
+        assert '%d 个计算线程' % workers in text and '平均占用率 100.0%' in text
         click('关闭')
-    check_ratio()
+    check_summary(8)
     root._load_hp_history()
     multi = root.hp_history[-1]
     assert multi['mode'] == 'multi' and multi['workers'] == 8
     for item in (multi, rec):
-        root._show_hp_detail(item)
+        root._show_hp_detail(dict(item, comparison={'speedup': 6}, power_plugged=True,
+                                  quick_retention={'percent': 80}))
         pump()
-        check_ratio()
+        check_summary(item['workers'])
     legacy = dict(windows=[14217, 12685], first=14217, last=12685, min=12685, decay=10.8, sec=360)
     root._show_hp_detail(legacy)
     pump()
     legacy_text = [getattr(w, 'text', '') for w in popup().content.walk()]
-    assert '旧版统计' in legacy_text and '首' in legacy_text and '14217 步/秒' in legacy_text
+    assert '旧版统计' not in legacy_text and '首' in legacy_text and '14217 步/秒' in legacy_text
     assert '成绩曲线' not in legacy_text
     click('关闭')
     print('PASS: score, 35 plotted points, full raw history, no raw controls, historical detail')

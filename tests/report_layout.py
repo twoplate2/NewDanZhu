@@ -49,7 +49,10 @@ def main():
                live=dict(current_fps=165., minimum_fps=93., average_low_0_1pct=118.23),
                memory_rss_first_bytes=160000000, memory_rss_last_bytes=180000000,
                memory_rss_max_bytes=200000000, memory_rss_delta_bytes=20000000)
-    root.hp_history = [hp]*5
+    from danzhu.bench.native_hp import ENGINE
+    root.hp_history = [hp, dict(hp, engine=ENGINE, mode='single', mean=1135796),
+                       dict(hp, engine=ENGINE, mode='multi', mean=13895500,
+                            time='2026-12-19 00:16')]
     root.bench_history = [quick]*5
 
     def check(kind, show, host, w, h, sequence=()):
@@ -81,10 +84,32 @@ def main():
         text = ''.join(l.text for l in labels).replace('\n', '')
         words = ''.join(text.split())
         assert '计1分' not in words and '与高压测试使用相同的弹珠算法' not in words
+        if kind in ('快速测试历史', '高压测试历史', '快速测试详情', '高压测试详情'):
+            assert '旧版' not in words and '新版' not in words
+        if kind == '高压测试历史':
+            expected = [('12-19 00:16', '13896 分', '多核'),
+                        ('12-15 01:33', '1136 分', '单核'),
+                        ('12-15 01:33', '12017 步/秒', '单核')]
+            assert len(popup._history_rows) == len(expected)
+            for (_, cells, _), (stamp, score, mode) in zip(popup._history_rows, expected):
+                assert ' '.join(cells[0].text.split()) == stamp
+                assert cells[1].text.splitlines() == [score, mode]
+                assert all(len(c._label._cached_lines) <= 2 for c in cells)
+        if kind == '快速测试历史':
+            assert '轮间休息' not in words and '帧率单位' not in words
+            assert '13106步/秒' in words and '（帧/秒）' in words
         if kind == '快速分数':
-            assert '2272分' in words and '1135796' not in words
+            assert '1136分' in words and '1135796' not in words
         if kind == '多核分数':
-            assert '27249分' in words and '24161分' in words
+            assert '13896分' in words and '13076分' in words
+            thread = next(l for l in labels if '16 个计算线程' in l.text)
+            usage = next(l for l in labels if '平均占用率' in l.text)
+            assert abs(thread.y-usage.y)<1 and '\n' not in thread.text+usage.text
+            assert '平均3200MHz（3200到3200）' in words and '平均36.0度（36.0到36.0）' in words
+            assert '未采到' in words and '不计算每W跑分' not in words
+            assert '加速倍数' not in words and '再完成一次' not in words
+            period = next(l for l in labels if l.text == '5至55秒')
+            assert tuple(period.color)[:3] == tuple(hex_rgb('#aaaeb5'))
         if kind == '快速测试详情':
             assert all(t in words for t in ('蓄力','落袋','1802帧（8.70%）','全程电池温度'))
             if normal_portrait:
@@ -92,7 +117,7 @@ def main():
                     label = next(l for l in labels if term in l.text)
                     assert label.parent.orientation == 'horizontal' and '\n' not in label.text, label.text
             assert '实测56.2秒' in words and '约45秒' in words and '预计' not in text
-            assert '轮间休息5秒' in words and '快速测试与新版高压测试的成绩不能直接比较' in words
+            assert '轮间休息5秒' in words
             assert '弹珠平均飞行4.99秒，每次模拟平均需261.2步' in words
             assert 'CPU可完成约250.5次飞行模拟' in words
             first, second = [next(l for l in labels if name in l.text) for name in ('第一阶段', '第二阶段')]
@@ -136,17 +161,21 @@ def main():
         check('快速测试详情', lambda:root._show_bench_detail(quick), host, w, h, runs)
         check('帧率测试总结', lambda:root._show_playtest_detail(fps), host, w, h)
         check('成绩曲线', lambda:root._show_score_curve(hp), host, w, h)
-        from danzhu.bench.native_hp import ENGINE
-        raw = [145091, 143882, 144675, 143842, 142656] + list(range(136000,136030))
-        points = [round(x/5) for x in raw]
-        multi = dict(hp, engine=ENGINE, mode='multi', workers=16, worker_usage=99.9,
-                     mean=13624400, min=12080400, group_means=[x*100 for x in raw],
-                     device='2201123C / Android 15', time='2026-12-18 23:43')
+        raw = [29085,29122,29076,29114,28688,28548,28583,28564,28249,28209,
+               28159,28412,28266,28324,28087,28124,27973,28088,28220,27992,
+               27495,27316,27115,26806,26784,27080,27139,27020,26916,26793,
+               26857,26545,26735,26793,26506]
+        points = [round(x/2) for x in raw]
+        multi = dict(hp, engine=ENGINE, mode='multi', workers=16, worker_usage=99.7,
+                     mean=27791*500, min=26153*500, group_means=[x*500 for x in raw],
+                     freq_min=3200, battery_mean=36., battery_min=36., battery_max=36.,
+                     power_mean=None, power_plugged=True, power_series=[], ppw=None,
+                     device='2201123C / Android 15', time='2026-12-19 00:16')
         check('多核分数', lambda:root._show_hp_detail(multi), host, w, h, points)
         new_quick = dict(quick, phys_engine=ENGINE, phys_fps=1135796, phys_sample_wall_s=4,
                          phys_fps_runs=[1138184,1133407,1130000,1139900,1137500])
         check('快速分数', lambda:root._show_bench_detail(new_quick), host, w, h,
-              [2276,2267,2260,2280,2275])
+              [1138,1133,1130,1140,1138])
         check('帧率上限设定', root._show_fps_cap_settings, host, w, h)
         check('性能测试', root._show_bench_menu, host, w, h)
         from danzhu.audio.bus import Sfx
