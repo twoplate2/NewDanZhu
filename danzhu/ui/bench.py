@@ -210,7 +210,7 @@ def _bench_menu_desc():
     return (
         ('快速测试', '约需 100 秒', (
             '先自动发射 %d 次弹珠，采集游戏帧率。' % BENCH_TARGET_LAUNCHES,
-            '再做 %d 轮 CPU 单核弹珠物理测试，轮间休息 %g 秒。' % (SOC_SAMPLE_RUNS, SOC_SAMPLE_GAP_SEC))),
+            '单核弹珠物理测试 %d 轮，间隔 %g 秒。' % (SOC_SAMPLE_RUNS, SOC_SAMPLE_GAP_SEC))),
         ('高压测试', '连续 %g 秒' % SOC_SUSTAIN_WALL_SEC, (
             '多核测试使用全部可用核心。',
             '记录持续性能、频率、温度和功耗。')),
@@ -1421,6 +1421,7 @@ class BenchMixin(object):
             self._bench_pile_rng = None
         self._bench_saved_status = self.status_lbl.text
         self._phys_started = False
+        self._flight_stats = {}
         self._phys_done = 0
         self._prog_start()
         # ⚠️ **黑屏与白字不在这里建** —— 本函数跑在**工作线程**上, 而它们要碰 Kivy 的
@@ -1864,30 +1865,13 @@ class BenchMixin(object):
         self._render_aff_before = None
         _bench_restore_cpu_affinity(_render_aff_before)
         self._render_cpu_pin = dict(_BENCH_CPU_PIN)
+        self._flight_stats = self._low_capture.flight_stats()
         flips = self._flip_times or []
         self._render_lows = {}
         self._render_pct = {}
         if len(flips) >= 2:
             gaps = [flips[i + 1] - flips[i] for i in range(len(flips) - 1)]
             self._render_gaps_ms = [gap * 1000.0 for gap in gaps]
-            # ⚠️ **每发球的实测飞行时长**。**不新埋点** —— 用 `_bench_frames` 里那对现成的
-            #    逐帧数据切段: [0] = 本帧间隔(ms), [8] = `_SINCE_LAUNCH`(该帧距本发发射过了
-            #    几帧, **发射那帧为 0**)。
-            #    ⚠️ 不能拿"两次 launch 的间隔"代替: 那个里面还包含下一发的蓄力延时(0.1 秒)
-            #       与 tick 节拍(0.1 秒), 会系统性地多算 ~0.15 秒。
-            # ⚠⚠ 判据是"计数器**回落**"而**不是**"等于 0"。
-            #    病根: `_SINCE_LAUNCH[0] = 0` 写在 `launch()` 里, 而 `+= 1` 在**另一处**,
-            #    两者与 `_bench_frames.append` 的先后不保证 ⇒ 发射那帧被记下来时计数器
-            #    **很可能已经是 1 而不是 0** ⇒ `== 0` 一次都不成立 ⇒ **整场只切出一段**
-            #    (那一段 = 整个采样窗口)。改成"当前值 <= 上一个值"就开新段: 0 跟 1 都能认出来,
-            #    而飞行中计数器只增不减 ⇒ 不会误切。
-            # ⚠️⚠️ 那个 `<=` **本身就是 bug**(相等也算回落), 2026-09-20 已改成严格 `<`。
-            #    完整的判据推导 + 窗口两头的处理 + 那次崩溃的记录, 全在 `_flight_segments()`
-            #    的 docstring 里 —— **切段逻辑现在只有那一份**, 这里和诊断行都调它。
-            #    原来是两处各写一遍(判据必须"保持一致"), 那正是本工程最防的"两份会漂"的形状。
-            self._render_flight_ms = [v for v, _a, _b in
-                                      _flight_segments(getattr(self, "_bench_frames", None))]
-
             s = sorted(gaps)
             # 真平均 = 总帧数 / 总耗时；旧版误把中位数标成“平均”，外部工具无法对照。
             self._render_fps = len(gaps) / sum(gaps) if sum(gaps) > 0 else 0.0
@@ -2395,13 +2379,6 @@ class BenchMixin(object):
             _s_first = _s_last = _s_min = _s_decay = 0.0
         avg_frames = frames / max(1, flights)
         cost_ms = avg_frames / phys_fps * 1000.0 if phys_fps > 0 else 0.0  # 每发纯物理耗时
-        # ⚠️ 「每次发射的后续文字调整 计算用时 x.x ms, **飞行用时** x.x」+「倍率是**飞行除以
-        #    计算**」+「飞行那个是**五次平均用时**」。飞行用时取**渲染采样那几发**的实测均值。
-        #    富余 = 飞行 ÷ 计算: >1 是有余量, <1 是算不过来。
-        _fl = [x for x in (getattr(self, "_render_flight_ms", None) or []) if x > 0]
-        flight_ms = round(sum(_fl) / len(_fl), 1) if _fl else None
-        margin = (round(flight_ms / cost_ms, 1)
-                  if (flight_ms is not None and cost_ms > 0) else None)
         render_fps = getattr(self, "_render_fps", 0.0)
         render_median = getattr(self, "_render_median_fps", 0.0)
         render_1low = getattr(self, "_render_1low", 0.0)
@@ -2424,10 +2401,8 @@ class BenchMixin(object):
             #    永远印 `.0` 了。⚠️ 老记录里存的是整数 ⇒ 读出来补 `.0`, 不影响。
             "avg_frames": round(avg_frames, 1),
             "cost_ms": round(cost_ms, 4),
-            # 每发的**飞行用时**(ms, 渲染采样那几发的实测均值) 与**富余倍数**(飞行÷计算)。
-            # ⚠️ 老记录没有 ⇒ 详情那行印「—」, **不回填**。
-            "flight_ms": flight_ms,
-            "margin": margin,
+            # 第一阶段的耗时和理论次数只来自游戏中同一组飞行。
+            **getattr(self, '_flight_stats', {}),
             "battery_start_c": getattr(self, "_bench_battery_start_c", None),
             "battery_end_c": getattr(self, "_bench_battery_end_c", None),
             "render_fps": round(render_fps, 1),
@@ -2814,21 +2789,13 @@ class BenchMixin(object):
                       "   ← 成绩面板那一档读的就是这个数(面板把门槛印成帧/秒)"
                       % (1000.0 / _th_ref, len(_below90) + len(_refband),
                          len(_below90), len(_refband)))
-        # ---- 飞行分段的**逐段**清单(诊断用) ----
-        # ⚠️ 为什么单独印: `flight_ms` 是「各段之和 ÷ 段数」, 而它**只印均值** ——
-        #    均值对不上时分不出是"段分多了"还是"段本身短了"(两者的修法相反)。
-        # ⚠️ 起因(2026-09-20): 玩家发现新旧两版差 25%(老 4.1 秒 / 新 3.3 秒), 而
-        #    `flight_ms` 的算法、`_bench_tag()`、`_SINCE_LAUNCH` 的自增与归零点
-        #    **逐行核对完全等价**, `trace_parity` sha1 也逐位相同 ⇒ 差异只可能在**分段**上。
-        #    这一行把每段的**起帧→止帧**与**长度**都印出来, 一眼就能判。
-        # ⚠️⚠️ **它和上面那个真值现在共用 `_flight_segments()`** —— 原来是两处各写一遍
-        #    "必须保持一致的判据", 而判据一改就得记得改两处。已合并成一份。
+        # 帧标签分段还包含落袋动画，仅供逐帧诊断，不用于估算可模拟次数。
         try:
             _kept = _flight_segments(getattr(self, "_bench_frames", None))
             # ⚠️ 原来这里印的是「切出 N 段(其中 M 段>0)」—— 那个 N 是**含零长度假段**的原始数。
             #    判据修好之后 `_flight_segments` 自己就把零长度的滤掉了, 两者恒等,
             #    再印两个数只会让人以为还有一个"隐含的段数" ⇒ 只印一个。
-            _lines.append("# ★ 飞行分段: 切出 %d 段 · 均值 %.2f 秒"
+            _lines.append("# ★ 飞行和落袋分段: 切出 %d 段 · 均值 %.2f 秒"
                           % (len(_kept),
                              (sum(v for v, _, _ in _kept) / len(_kept) / 1000.0) if _kept else 0.0))
             # ⚠️ 这里印的是【起帧→止帧】两个号。原来只印一个号、还标成「起始帧号」——
@@ -3183,7 +3150,7 @@ class BenchMixin(object):
             _self_ms.append(float(_rec[5]) if len(_rec) > 5 else 0.0)
             _thr_ms.append(float(_rec[7]) if len(_rec) > 7 else 0.0)
             # ⚠️ **`_SINCE_LAUNCH` 必须印出来** —— 它是「飞行分段」那个指标的**唯一自变量**
-            #    (`_render_flight_ms` 就是拿它的**回落**切段), 而它以前**只活在内存里**。
+            #    (`_flight_segments` 用它的回落切段), 而它以前**只活在内存里**。
             #    后果: 面板印一个「飞行平均持续 X 秒」, 而**从日志上没有办法复核这个 X** ——
             #    2026-09-20 玩家报"新旧两版差 25%"时, 我手上只有均值, 只能靠反推。
             #    印出来之后, 段落怎么切的、每段多长, 拿计算器就能自己验一遍。
@@ -3781,8 +3748,8 @@ class BenchMixin(object):
                   "# ⚠️ 是「**能保存的所有**」不是「历史全部」—— 老记录会被「清空历史」删掉。",
                   "# 这一段的字段与上面的逐帧表无关 —— 它是**历次跑分**的汇总。",
                   "# 序号,时间,版本,机型,平均帧,中位帧,1%Low,10%Low,p99,p90,"
-                  "物理平均步每秒,平均差系数,归一化,飞行ms,富余倍数,电池起,电池止,"
-                  "屏幕Hz,Kivy上限,vsync,物理引擎,新版平均成绩（分）"]
+                  "物理平均步每秒,平均差系数,归一化,飞行ms,旧记录富余倍数,电池起,电池止,"
+                  "屏幕Hz,Kivy上限,vsync,物理引擎,新版平均成绩（分）,平均物理计算耗时（毫秒）,单次飞行期间预计可模拟次数"]
         _rev = list(reversed(_h[-100:]))
 
         def _g(_r, _k):
@@ -3799,7 +3766,8 @@ class BenchMixin(object):
                 _g(_r, "flight_ms"), _g(_r, "margin"),
                 _g(_r, "battery_start_c"), _g(_r, "battery_end_c"),
                 _d.get("screen_hz", ""), _d.get("clock_maxfps", ""), _d.get("vsync", ""), _r.get("phys_engine", "旧版"),
-                _score_text(_r, _r.get("phys_fps")) if _r.get("phys_engine") == ENGINE else "")))
+                _score_text(_r, _r.get("phys_fps")) if _r.get("phys_engine") == ENGINE else "",
+                _g(_r, "flight_physics_ms"), _g(_r, "flight_simulations"))))
         _lines.append("# ----- 以下每行是一条记录的完整 JSON（已去掉 diag）-----")
         for _i, _r in enumerate(_rev, 1):
             try:
@@ -4748,12 +4716,16 @@ class BenchMixin(object):
             value = d.get(key)
             return label + (' —' if value is None else ' %.1f 帧/秒' % value), color
 
-        body.line(rate('平均帧率', 'render_fps', GOLD), rate('中位帧率', 'render_median'))
-        body.line(rate('1% Low', 'render_1low', MINT), rate('10% Low', 'render_10low'))
-        if 'render_p99' in d or 'render_p90' in d:
-            body.line(rate('p99帧率', 'render_p99'), rate('p90帧率', 'render_p90'))
+        body.line(rate('平均帧率', 'render_fps', GOLD), rate('1% Low', 'render_1low', MINT),
+                  align=('left', 'right'))
         if diag:
             self._quick_diagnostics(body, diag)
+        cost = d.get('flight_physics_ms')
+        simulations = d.get('flight_simulations')
+        if cost is not None and simulations is not None:
+            body.rule()
+            body.note('平均物理计算耗时 %.1f 毫秒' % cost)
+            body.note('单次飞行期间，约可模拟 %.0f 次弹珠飞行' % simulations)
 
         body.rule()
         estimate = d.get('phys_estimate_s')
@@ -4778,13 +4750,6 @@ class BenchMixin(object):
                       (d['phys_sample_wall_s'], gap))
         elif n > 1 and gap and sample:
             body.note('每轮按 %g 秒 CPU 时间计分，轮间休息 %g 秒。' % (sample, gap))
-        steps = d.get('avg_frames')
-        if steps is not None or d.get('margin') is not None:
-            body.rule()
-            if steps is not None:
-                body.note('每次飞行模拟平均需要 %.1f 步' % steps)
-            if d.get('margin') is not None:
-                body.note('单次飞行期间，CPU 可模拟约 %.0f 次' % d['margin'])
         if d.get('sust_fps_windows'):
             body.rule()
             body.line('连续高压测试 %d 秒' % int(d.get('sust_sec') or 0))

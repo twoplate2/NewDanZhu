@@ -85,6 +85,8 @@ class Capture:
             self.invalidate('duplicate_or_unplanned_launch')
             return
         self.shot['state'] = 'launched'
+        if self.mode == 'fixed_five':
+            self.shot.update(physics_ns=0, physics_steps=0)
         self.event('launched')
 
     def settled(self, multiplier):
@@ -94,6 +96,32 @@ class Capture:
         self.shot['state'] = 'settled'
         self.shot['multiplier'] = multiplier
         self.event('settled', multiplier=multiplier)
+
+    def flight_stats(self):
+        """按发射至首次触地配对，仅在所有发射均有完整物理耗时时估算。"""
+        if self.mode != 'fixed_five' or not self.summary or not self.summary['valid']:
+            return {}
+        starts = {e['shot_id']: e['monotonic_s'] for e in self.events if e['event'] == 'launched'}
+        ends = {e['shot_id']: e['monotonic_s'] for e in self.events if e['event'] == 'settled'}
+        elapsed = 0.
+        physics_ns = steps = 0
+        for shot in self.shots:
+            key = shot['shot_id']
+            if key not in starts or key not in ends:
+                return {}
+            duration = ends[key] - starts[key]
+            if not math.isfinite(duration) or duration <= 0:
+                return {}
+            elapsed += duration
+            if shot.get('physics_steps', 0) <= 0 or shot.get('physics_ns', 0) <= 0:
+                return {}
+            physics_ns += shot['physics_ns']
+            steps += shot['physics_steps']
+        # 两个总时长相除，避免先四舍五入或对每颗球的比值取平均。
+        return dict(flight_ms=elapsed * 1000 / len(self.shots),
+                    flight_physics_ms=physics_ns / 1e6 / len(self.shots),
+                    flight_simulations=elapsed * 1e9 / physics_ns,
+                    flight_steps=steps, flight_count=len(self.shots))
 
     def task(self, name, pending, shot=None):
         shot = shot or self.shot

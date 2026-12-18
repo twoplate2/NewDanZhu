@@ -1,4 +1,5 @@
 """模拟高帧率提交，从快速测试按钮跑到成绩弹窗。CPU 计时用固定样本代替。"""
+import json
 import sys
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -107,6 +108,17 @@ def main(rates):
             assert abs(root._render_fps - hz) < .01
             cpu.assert_called_once()
             assert len(root.bench_history) == before + 1
+            record = root.bench_history[-1]
+            assert record['flight_count'] == 5 and record['flight_steps'] > 0
+            assert record['flight_physics_ms'] > 0 and 'margin' not in record
+            assert abs(record['flight_simulations'] -
+                       record['flight_ms']/record['flight_physics_ms']) < 1e-6
+            assert record['flight_simulations'] == capture.flight_stats()['flight_simulations']
+            exported = root._bench_history_text().splitlines()
+            csv_row = next(line for line in exported if line.startswith('1,'))
+            json_row = json.loads(next(line for line in exported if line.startswith('{')))
+            for key, value in zip(('flight_physics_ms', 'flight_simulations'), csv_row.split(',')[-2:]):
+                assert float(value) == json_row[key] == record[key]
             assert popup().title == '快速测试结果'
             click('关闭')
             pump()

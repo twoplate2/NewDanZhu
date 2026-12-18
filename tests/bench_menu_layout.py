@@ -37,7 +37,7 @@ class MenuLayoutTests(unittest.TestCase):
     def test_schedule(self):
         quick, sustained, frames = _bench_menu_desc()
         self.assertEqual(quick[:2], ('快速测试', '约需 100 秒'))
-        self.assertIn('轮间休息 5 秒', quick[2][1])
+        self.assertEqual(quick[2][1], '单核弹珠物理测试 5 轮，间隔 5 秒。')
         self.assertEqual(quick_benchmark_seconds(), 44.5)
         self.assertEqual(quick_benchmark_seconds(runs=1), 6.5)
         self.assertEqual(sustained[:2], ('高压测试', '连续 360 秒'))

@@ -109,8 +109,21 @@ def main():
             assert all(abs(c.font_size-detail.font_size) < .01 for c in [*cells,*popup._history_headers])
             assert '帧/秒' not in words and popup._history_headers[1].text == '平均帧率\n1% Low'
             assert detail.font_size >= sp(13)
+        if kind in ('快速分数', '快速测试详情'):
+            assert '平均帧率368.0帧/秒' in words and '1%Low192.9帧/秒' in words
+            assert all(t not in words for t in ('中位帧率', '10%Low', 'p99帧率', 'p90帧率'))
+            if normal_portrait:
+                avg = next(l for l in labels if l.text.startswith('平均帧率'))
+                low = next(l for l in labels if l.text.startswith('1% Low'))
+                assert avg.parent is low.parent and avg.parent.orientation == 'horizontal'
         if kind == '快速分数':
             assert '1136分' in words and '1135796' not in words
+            assert '平均物理计算耗时15.2毫秒' in words
+            assert '单次飞行期间，约可模拟328次弹珠飞行' in words
+            assert '250.5次' not in words and '每次飞行模拟' not in words
+            sections = [next(l for l in labels if t in l.text) for t in
+                        ('最慢一帧', '平均物理计算耗时', '单次飞行期间', '第二阶段')]
+            assert all(a.y > b.y for a,b in zip(sections, sections[1:]))
         if kind == '多核分数':
             assert '13896分' in words and '13076分' in words
             thread = next(l for l in labels if '多核测试 · 16 线程' in l.text)
@@ -126,13 +139,12 @@ def main():
         if kind == '快速测试详情':
             assert all(t in words for t in ('蓄力','落袋','1802帧（8.70%）','电池温度：36.0度→36.0度'))
             if normal_portrait:
-                for term in ('自动发射', '平均飞行', '慢帧（低于', '单次飞行期间'):
+                for term in ('自动发射', '平均飞行', '慢帧（低于'):
                     label = next(l for l in labels if term in l.text)
                     assert label.parent.orientation == 'horizontal' and '\n' not in label.text, label.text
             assert '实测56.2秒' in words and '约45秒' in words and '预计' not in text
             assert '轮间休息5秒' in words
-            assert '每次飞行模拟平均需要261.2步' in words
-            assert 'CPU可模拟约250次' in words
+            assert '飞行模拟' not in words and '单次飞行期间' not in words
             first, second = [next(l for l in labels if name in l.text) for name in ('第一阶段', '第二阶段')]
             assert first.y > second.y and CPU_BAND != RENDER_BAND
             assert first.parent._report_rect and second.parent._report_rect
@@ -148,6 +160,8 @@ def main():
             assert abs(popup._history_scroll.y-popup._history_actions.top-dp(8)) < 1
             assert all(labels[0].text.split() == ['12-15', '01:33'] for _, labels, _ in popup._history_rows)
         if kind == '性能测试':
+            if w >= dp(320) and sp(1) <= dp(1)*1.01:
+                assert any(l.text == '单核弹珠物理测试 5 轮，间隔 5 秒。' for l in labels), text
             buttons = sorted((l for l in labels if l.text in ('单核','双核','多核','历史')), key=lambda l:l.x)
             assert [b.text for b in buttons] == ['单核','双核','多核','历史']
             assert len({b.y for b in buttons}) == 1
@@ -192,6 +206,7 @@ def main():
                      device='2201123C / Android 15', time='2026-12-19 00:16')
         check('多核分数', lambda:root._show_hp_detail(multi), host, w, h, points)
         new_quick = dict(quick, phys_engine=ENGINE, phys_fps=1135796, phys_sample_wall_s=4,
+                         flight_physics_ms=15.2, flight_simulations=4990/15.2,
                          phys_fps_runs=[1138184,1133407,1130000,1139900,1137500])
         check('快速分数', lambda:root._show_bench_detail(new_quick), host, w, h,
               [1138,1133,1130,1140,1138])

@@ -39,6 +39,25 @@ class RuntimeTests(unittest.TestCase):
         self.c.flip('待机')
         self.c.submit(self.time.t, self.time.t+.001)
 
+    def test_flight_stats_use_only_matched_physics_and_flight_intervals(self):
+        for i in range(5):
+            self.c.plan()
+            self.c.launched()
+            self.c.shot.update(physics_ns=(10+i)*1_000_000, physics_steps=240)
+            self.time.t += 4
+            self.c.settled(10)
+            self.time.t += 6  # 触地后的回弹、装杯和等待
+            self.terminal()
+        self.c.freeze()
+        values = self.c.flight_stats()
+        self.assertEqual(values['flight_count'], 5)
+        self.assertEqual(values['flight_steps'], 1200)
+        self.assertEqual(values['flight_ms'], 4000)
+        self.assertEqual(values['flight_physics_ms'], 12)
+        self.assertAlmostEqual(values['flight_simulations'], 4000/12)
+        self.c.shots[1]['physics_ns'] = 0
+        self.assertEqual(self.c.flight_stats(), {})
+
     def test_complete_five_requires_committed_terminal(self):
         for i in range(5):
             self.shot(i+1)

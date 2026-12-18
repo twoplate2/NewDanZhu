@@ -51,6 +51,7 @@ import os
 import random
 import time
 from collections import deque
+from time import perf_counter_ns
 
 from .audio.synth import SR, pick_peg_variant
 # ⚠️ 中文数字朗读分词**只有一份**, 住在 voice.py —— 这里原来抄了一遍完全相同的实现。
@@ -576,9 +577,17 @@ class Game(object):
             landed = None
             tick_ev = 0
             tick_amp = {}
+            # 只在快速测试的五发采样中计时，跳过渲染、音效、触地回弹和装杯。
+            capture = getattr(self, '_low_capture', None) if self._bench_running else None
+            shot = capture.shot if capture and capture.active and capture.mode == 'fixed_five' else None
             while self._accumulator >= FIXED_DT:
                 self._accumulator -= FIXED_DT
+                if shot is not None:
+                    started_ns = perf_counter_ns()
                 landed = advance_flight(b, self.geo, self.ball_motion)
+                if shot is not None:
+                    shot['physics_ns'] += perf_counter_ns() - started_ns
+                    shot['physics_steps'] += 1
                 # 逐物理帧消费事件: 汇总给音效(残留位会让撞钉计数虚高, 实测 35% 偏差)
                 if b.events:
                     tick_ev |= b.events
