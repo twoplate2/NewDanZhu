@@ -85,7 +85,7 @@ def main():
                     label = next(l for l in labels if term in l.text)
                     assert label.parent.orientation == 'horizontal' and '\n' not in label.text, label.text
             assert '实测56.2秒' in words and '约45秒' in words and '预计' not in text
-            assert '轮间休息5秒' in words and '成绩可能高于高压测试' in words
+            assert '轮间休息5秒' in words and '快速测试与新版高压测试的成绩不能直接比较' in words
             assert '弹珠平均飞行4.99秒，每次模拟平均需261.2步' in words
             assert 'CPU可完成约250.5次飞行模拟' in words
             first, second = [next(l for l in labels if name in l.text) for name in ('第一阶段', '第二阶段')]

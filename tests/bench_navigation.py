@@ -39,7 +39,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='danzhu_navigation_') as directory, \
             patch.object(App, 'get_running_app', return_value=SimpleNamespace(user_data_dir=directory, layer=None)):
         root._show_bench_menu()
-        for label, close in (('快速测试历史', '关闭'), ('高压测试历史', '关闭'),
+        for label, close in (('快速测试历史', '关闭'), ('高压历史', '关闭'),
                              ('帧率测试历史', '关闭'), ('游戏信息', '确定'),
                              ('帧率上限设定', '取消'), ('帧率上限设定', '确定')):
             menu = menu_only()
@@ -93,14 +93,15 @@ def main():
             click(popups()[0], '关闭')
             menu_only()
         with patch.object(root, '_wait_idle_then_hp'):
-            click(menu_only(), '开始高压测试')
-            assert not popups() and root._hp_running
-            root._hp_fps = [6000, 5800]
-            root._hp_done()
-            pump()
-            assert len(popups()) == 1
-            click(popups()[0], '关闭')
-            menu_only()
+            for label, mode in (('单核', 'single'), ('多核', 'multi')):
+                click(menu_only(), label)
+                assert not popups() and root._hp_running and root._hp_mode == mode
+                root._hp_fps = [6000, 5800]
+                root._hp_done()
+                pump()
+                assert len(popups()) == 1
+                click(popups()[0], '关闭')
+                menu_only()
         print('PASS: quick/stress tests hide menu; result close restores it')
 
         with patch.object(root, '_await_prebake'):

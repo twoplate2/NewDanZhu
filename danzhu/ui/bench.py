@@ -80,18 +80,19 @@ from ..audio.backend import (ARM_LADDER, SND_SLOW_MS, _FRAME_PROBE, _LOAD_BYTES,
 from ..config import (BENCH_BOARD, BENCH_SEED, COL_BALL, COL_BTN, COL_BTN_OFF, COL_DARKRED,
                       COL_DIV, COL_FIRE, COL_SOC, COL_SUB, COL_TEXT, NUM_SLOTS, POWER_GRAIN_K,
                       START_BEADS, VEIL_TITLE_MIN_SEC, _FPS_INFO, hex_rgb)
+from ..bench.native_hp import ENGINE, available_workers, benchmark_sustained, comparison, quick_retention
 from ..platform.benchcpu import (BENCH_TARGET_LAUNCHES, HP_FREQ_TRIM_SEC, HP_PWR_SKIP_SEC,
                                  HP_SAMPLE_SEC, HP_SCORE_TRIM_SEC, SOC_SUSTAIN_WALL_SEC,
-                                 SOC_SAMPLE_CPU_SEC, SOC_SAMPLE_GAP_SEC, SOC_SAMPLE_RUNS,
+                                 SOC_SAMPLE_WALL_SEC, SOC_SAMPLE_GAP_SEC, SOC_SAMPLE_RUNS,
                                  quick_benchmark_seconds, _BENCH_AFF, _BENCH_ALLOC,
                                  _BENCH_CPU_PIN, _BENCH_RENDER_FPS, _BENCH_SPEED, _BENCH_TID_PRIO,
-                                 _PHYS_PROG, _PHYS_SLEPT, _PHYS_TOTAL_SEC, _PHYS_WAIT_T0,
-                                 _SUST_SPEED, _battery_sampler_start, _battery_temp_c,
+                                 _PHYS_STARTED_AT, _PHYS_TOTAL_SEC,
+                                 _battery_sampler_start, _battery_temp_c,
                                  _bench_pin_fast_cpus, _bench_raise_thread_priority,
                                  _bench_restore_cpu_affinity, _bench_restore_thread_priority,
                                  _freq_core_stats, _freq_sampler_start, _live_cpu_freq_line,
                                  _live_power_temp_line, _mad_coef, _thermal_probe, _thermal_status,
-                                 benchmark_sustained, benchmark_trajectories)
+                                 benchmark_trajectories)
 from ..platform.boot import _BOOT_LOG, _BOOT_T0, _PROBE_COST, _PROBE_TRACE, _boot_log
 from ..platform.device import (BUILD_TIME_FMT, _BENCH_FPS_FORCE, _CFG_STAT, _CPUFRQ, _JNI_STAT,
                                _VIB_STAT, _bench_fps_force_now, _bench_fps_lock_off,
@@ -182,10 +183,10 @@ def _bench_menu_desc():
     return (
         ('快速测试', '约需 100 秒', (
             '先自动发射 %d 次弹珠，采集游戏帧率。' % BENCH_TARGET_LAUNCHES,
-            '再做 %d 轮 CPU 单核浮点测试，轮间休息 %g 秒。' % (SOC_SAMPLE_RUNS, SOC_SAMPLE_GAP_SEC))),
+            '再做 %d 轮 CPU 单核弹珠物理测试，轮间休息 %g 秒。' % (SOC_SAMPLE_RUNS, SOC_SAMPLE_GAP_SEC))),
         ('高压测试', '连续 %g 秒' % SOC_SUSTAIN_WALL_SEC, (
-            '持续运行相同的物理计算，考验设备散热。',
-            '记录性能、温度、功耗和频率变化。')),
+            '单核和多核使用相同的弹珠物理计算。',
+            '各测一次可查看多核加速倍数和并行效率。')),
         ('帧率测试', '', ('模拟游戏运行，实时查看帧率、功耗和温度。',)),
     )
 
@@ -314,30 +315,20 @@ class BenchMixin(object):
             _w0 = getattr(self, "_hp_started_at", None)
             _el = (time.perf_counter() - _w0) if _w0 is not None else 0.0
             _cap = int(SOC_SUSTAIN_WALL_SEC)
-            return "高压测试：第 %d/%d 秒" % (min(int(_el) + 1, _cap), _cap)
+            mode = "多核" if getattr(self, "_hp_mode", None) == "multi" else "单核"
+            return mode + "高压测试：第 %d/%d 秒" % (min(int(_el) + 1, _cap), _cap)
         if self.game._bench_running:
             # ⚠️⚠️ **渲染窗口那 25 秒一个字都不显示**: 不写标签 ⇒ 不会在测 1%Low 的窗口里
             #    造出一次文字重建, 也就**不需要为它预烘**。
             if not getattr(self, "_phys_started", False):
                 return None
-            # ⚠️ 物理段的尺子是 **CPU 秒**(波 1 的循环条件 `warmup_cpu_sec` / `sample_cpu_sec`
-            #    就是 CPU 秒) —— 拿墙钟当分子会重演"面板顶到顶了、活儿还剩两成"那个 bug。
-            #    ⚠️ 代价: 样本之间的 `gap_sec`(5 秒 × 4 次)不烧 CPU ⇒ 那几秒数字不动。
-            #       那是**事实**(那几秒确实没在算), 不是卡住。
             _dt = float(_PHYS_TOTAL_SEC[0]) or 1.0
-            # ⚠️ 分子 = CPU 秒 + **实际睡掉的秒** + **正在进行的那段等待**(按墙钟实时算) ——
-            #    等待那几秒也是玩家在等, 不算就会"每秒不更新"。
-            _w0 = float(_PHYS_WAIT_T0[0])
-            _wait = max(0.0, time.time() - _w0) if _w0 > 0 else 0.0
-            _dd = float(_PHYS_PROG[0]) + float(_PHYS_SLEPT[0]) + _wait
-            # ⚠️⚠️ 分母取 `ceil(总秒数)`: 总秒数是 **44.5** ⇒ `ceil` = **45**(玩家要的数),
-            #    `int()` 会给 44 —— 那正是"显示 44/44 却还剩半秒"的由来。
-            #    ⚠️ 变量名用 `_pcap`/`_pv`(不叫 `_cap`): 上面高压分支里已有一个 `_cap`,
-            #       同名会在读代码时误导 —— 两处是**两把不同的尺子**。
+            start = _PHYS_STARTED_AT[0]
+            _dd = max(0.0, time.perf_counter() - start) if start is not None else 0.0
             _pcap = max(1, int(math.ceil(_dt)))
             _pv = min(int(_dd) + 1, _pcap)
             # 只更改阶段名称；进度仍沿用原计算口径。
-            return "单核浮点测试：第 %d/%d 秒" % (_pv, _pcap)
+            return "单核弹珠物理测试：第 %d/%d 秒" % (_pv, _pcap)
         return None
 
     def _prog_tick(self, dt=0):
@@ -381,11 +372,13 @@ class BenchMixin(object):
     #      · 性能测试 = 短、**带间隔**、测**峰值**(可比);  约 34 秒
     #      · 高压测试 = 长、**一秒不停**、测**衰减**;      `SOC_SUSTAIN_WALL_SEC` 秒
     #    ⚠️ 两者互斥: 一个在跑的时候另一个不许进。
-    def _start_hp_test(self):
+    def _start_hp_test(self, mode="single"):
         if getattr(self, '_playtest', None) is not None:
             return
         if getattr(self, "_hp_running", False) or self.game._bench_running:
             return
+        self._hp_mode = mode
+        self._hp_error = None
         self._hp_running = True
         # ⚠️ 状态栏要先存一份再改, 跑完还回去 —— 与 `_bench_saved_status` 同一个写法。
         self._hp_saved_status = self.status_lbl.text
@@ -399,7 +392,7 @@ class BenchMixin(object):
         self._prog_start()
         # ⚠️ **黑屏与白字不在这里建** —— 本函数可能跑在**工作线程**上, 而它们要碰 Kivy 的
         #    canvas / CoreLabel。**在调用方 `_wait_idle_then_hp`(主线程)那里建。**
-        self._status_message("高压测试：第 1/%d 秒" % int(SOC_SUSTAIN_WALL_SEC))
+        self._status_message(self._prog_text())
         # ⚠️ 走 `game._controls`, **不是** `self._set_controls_enabled` —— 后者只是这条链的
         #    **界面那一半**(染色/标签), 状态位在 `Game`。老版那一下是同一个方法(置位 + 染色一起),
         #    而新版的状态位由 `on_touch_down_allowed()`(`_restyle_buttons` 的置灰)读
@@ -416,7 +409,7 @@ class BenchMixin(object):
             #    `_run_hp_test` 是工作线程, 而这两个碰 Kivy 的 canvas / CoreLabel
             #    —— 跨线程做会卡死。
             self._show_bench_dim()
-            self._set_bench_msg("高压测试：第 1/%d 秒" % int(SOC_SUSTAIN_WALL_SEC))
+            self._set_bench_msg(self._prog_text())
             BackgroundThread(target=self._run_hp_test, daemon=True).start()
         else:
             Clock.schedule_once(self._wait_idle_then_hp, 0.5)
@@ -438,10 +431,12 @@ class BenchMixin(object):
         # ⚠️⚠️ **波 2 全程把帧率按到 `_BENCH_FPS_FORCE`**(与波 1 同一条规矩)。
         _hp_render_fps = 0.0          # ⚠️ 先给初值: 下面抛异常时 finally 之后那一行不能 NameError
         _bench_fps_lock_on()
-        # 高压测试也是独立 CPU 工作线程；锁在性能簇，才不会把温控衰减和迁到慢核混为一谈。
-        _hp_aff_before = _bench_pin_fast_cpus()
-        # 调度优先级: 亲和性管"允许跑哪些核", 这里管"抢不抢得到"。**只改这颗线程**, 不碰物理。
-        _hp_prio_before = _bench_raise_thread_priority()
+        # 多核工作线程继承创建者的亲和性，不能先限制在最高频簇。
+        multi = getattr(self, '_hp_mode', 'single') == 'multi'
+        self._hp_workers = available_workers() if multi else 1
+        _hp_aff_before = None if multi else _bench_pin_fast_cpus()
+        # 不让全部计算线程继承紧急显示优先级，保留界面和采样响应。
+        _hp_prio_before = None if multi else _bench_raise_thread_priority()
         try:
             # 锁核完成后才起墙钟；拓扑探测不计入高压测试时长。
             self._hp_wall0 = time.time()
@@ -456,10 +451,20 @@ class BenchMixin(object):
             _battery_win[0] = _freq_win[0]
             _battery_win[1] = _freq_win[1]
             _fc0, _wt0 = _FRAME_CALLS[0], time.time()
-            _fl, _fr, _fps, _cpu = benchmark_sustained(
+            if multi and self._hp_workers < 2:
+                raise RuntimeError("多核测试至少需要两个可用核心")
+            _fps, _cpu = benchmark_sustained(
+                workers=self._hp_workers,
                 total_wall_sec=SOC_SUSTAIN_WALL_SEC, started_at=self._hp_started_at,
                 window_times=self._hp_window_times)
             _hp_render_fps = (_FRAME_CALLS[0] - _fc0) / max(1e-6, time.time() - _wt0)
+        except Exception as exc:
+            self._hp_error = ('无法加载弹珠计算库，请检查安装包。' if isinstance(exc, OSError)
+                              else str(exc))
+            self._hp_score_data = None
+            self._hp_freq_series = self._hp_power_series = []
+            Clock.schedule_once(lambda dt: self._hp_done(), 0)
+            return
         finally:
             # ⚠️ 门禁 L6 是照"finally **首行**"查 `_bench_fps_lock_off(` 配对的 ——
             #    `_hide_bench_dim` 那句不能插在它前面。
@@ -470,10 +475,11 @@ class BenchMixin(object):
             #    (那行的 `Clock.schedule_once` 在异常路径上根本走不到) ⇒ 黑屏会永久留在屏幕上。
             #    `_hide_bench_dim` 幂等, 正常路径下 `_hp_done` 再调一次无害。
             Clock.schedule_once(lambda dt: self._hide_bench_dim(), 0)
-            _bench_restore_thread_priority(_hp_prio_before)
-            _bench_restore_cpu_affinity(_hp_aff_before)
-        self._hp_cpu_pin = dict(_BENCH_CPU_PIN)
-        self._hp_tid_prio = dict(_BENCH_TID_PRIO)
+            if not multi:
+                _bench_restore_thread_priority(_hp_prio_before)
+                _bench_restore_cpu_affinity(_hp_aff_before)
+        self._hp_cpu_pin = {"reason": "多核由系统调度"} if multi else dict(_BENCH_CPU_PIN)
+        self._hp_tid_prio = {} if multi else dict(_BENCH_TID_PRIO)
         self._hp_render_fps = _hp_render_fps
         # ⚠️⚠️ `_frq.sort()` 会**毁掉时间轴**, 而频率曲线要的正是时间轴
         #    ⇒ 排序**之前**先留一份原序副本。面板那三个数(平均/最低/最高)**仍然用排序后的**。
@@ -507,7 +513,7 @@ class BenchMixin(object):
         _bat_sorted = sorted(self._hp_battery_series)
         self._hp_fps = list(_fps or [])
         self._hp_cpu = list(_cpu or [])
-        self._hp_speed = [round(float(x), 1) for x in _SUST_SPEED]
+        self._hp_speed = []
         self._hp_score_data = score_windows(
             self._hp_fps, self._hp_window_times, duration=SOC_SUSTAIN_WALL_SEC,
             trim=HP_SCORE_TRIM_SEC, group_sec=HP_SAMPLE_SEC, probes=self._hp_speed)
@@ -582,6 +588,8 @@ class BenchMixin(object):
         if platform != "android":
             return ""
         _pr = getattr(self, "_hp_tid_prio", None) or {}
+        if getattr(self, '_hp_mode', None) == 'multi':
+            return '多核计算线程使用系统默认优先级'
         if _pr.get("raised"):
             return "跑分线程已提权，比画面渲染更优先"
         return "跑分线程没提权，可能被画面抢 CPU（%s）" % (
@@ -591,7 +599,7 @@ class BenchMixin(object):
         """首末均值、35 组和曲线都读同一份记录。旧版单次采样不补造时间。"""
         body = Results()
         if not record:
-            body.note('有效时段采样不足，本次未计分。', CORAL)
+            body.note(getattr(self, '_hp_error', None) or '有效时段采样不足，本次未计分。', CORAL)
             return body
         d = record
         body.meta(d, True)
@@ -616,7 +624,33 @@ class BenchMixin(object):
         body.line(('平均成绩', MUTED), ('每秒采样最低', MUTED), ('平均差系数', MUTED), **thirds)
         body.line((score(average), GOLD), score(d.get('min')),
                   ('—' if mad is None else '%.2f%%' % mad, MINT), **thirds)
-        body.note('连续跑分不休息，成绩可能低于快速测试。')
+        if d.get('engine') == ENGINE:
+            n = d['workers']
+            body.note(('单核' if n == 1 else '多核') + '高压测试，%d 个计算线程，平均占用率 %.1f%%' %
+                      (n, d['worker_usage']))
+            if len(groups) >= 3:
+                body.line('第 %g 至 %g 秒平均' % (end-3*step, end), score(sum(groups[-3:])/3))
+            retention = d.get('quick_retention')
+            if history and not retention and n == 1:
+                retention = quick_retention(d, self.bench_history)
+            if retention:
+                body.line('单核末段性能保持率', '%.1f%%' % retention['percent'])
+                body.note('末段 30 秒平均成绩除以 %s 快速测试的五轮平均成绩（%d 步/秒）。' %
+                          (retention['time'], retention['score']))
+            pair = d.get('comparison')
+            if history and not pair:
+                pair = comparison(d, self.hp_history)
+            if pair:
+                body.note('对照记录为 %s（%s）' %
+                          (pair['peer_time'], '多核' if n == 1 else '单核'))
+                body.line('多核平均加速倍数', ('%.2f 倍' % pair['speedup'], GOLD))
+                body.line('末段 30 秒多核加速倍数', '%.2f 倍' % pair['tail_speedup'])
+                body.line('多核并行效率', '%.1f%%' % pair['efficiency'])
+                body.note('并行效率为平均加速倍数除以 %d 个计算线程。' % pair['workers'])
+            else:
+                body.note('再完成一次%s高压测试即可比较加速倍数。' % ('多核' if n == 1 else '单核'))
+        else:
+            body.note('旧版单核成绩采用不同计时方式，不参与倍数比较。')
         body.rule()
         if current:
             body.line(('第%g至%g秒平均' % (start, start+step), MUTED),
@@ -702,6 +736,12 @@ class BenchMixin(object):
                     'volt_mean', 'volt_min', 'volt_max', 'amp_mean', 'amp_min', 'amp_max',
                     'wh', 'ppw', 'thermal', 'zones'):
             record[key] = battery.get(key)
+        record.update(engine=ENGINE, mode=getattr(self, '_hp_mode', 'single'),
+                      workers=self._hp_workers, worker_cpu_seconds=self._hp_cpu,
+                      worker_usage=100*sum(self._hp_cpu)/(self._hp_workers*SOC_SUSTAIN_WALL_SEC))
+        record['comparison'] = comparison(record, self.hp_history)
+        if record['mode'] == 'single':
+            record['quick_retention'] = quick_retention(record, self.bench_history)
         return record
 
     def _hp_done(self):
@@ -846,11 +886,15 @@ class BenchMixin(object):
             body.rows.add_widget(BoxLayout(size_hint_y=None, height=dp(6)))
             height = 48 if palette == 3 else 52
             row = BoxLayout(size_hint_y=None, height=dp(height), spacing=dp(8))
-            run = menu_button('开始'+name, palette, height)
+            run = menu_button('单核' if palette == 1 else '开始'+name, palette, height)
             run.bind(on_release=lambda _, fn=start: self._bench_menu_run(fn))
-            view = menu_button(name+'历史', palette, height)
+            view = menu_button('高压历史' if palette == 1 else name+'历史', palette, height)
             view.bind(on_release=lambda _, fn=history: fn())
             row.add_widget(run)
+            if palette == 1:
+                multi = menu_button('多核', palette, height)
+                multi.bind(on_release=lambda _: self._bench_menu_run(lambda: self._start_hp_test('multi')))
+                row.add_widget(multi)
             row.add_widget(view)
             body.rows.add_widget(row)
             body.rule()
@@ -1632,6 +1676,7 @@ class BenchMixin(object):
             message = {
                 'watchdog_timeout': '帧率采样超时，未能完成全部测试。',
                 'launch_failed': '弹珠发射失败。',
+                'physics_failed': '无法完成弹珠物理计算，请检查计算库和安装包。',
                 'invalid_monotonic_interval': '帧间隔数据无效。',
                 'no_intervals': '未采到有效的帧间隔。',
                 'pile_aborted': '落杯动画未完成。',
@@ -2189,22 +2234,14 @@ class BenchMixin(object):
             self._show_bench_dim()
             # ⚠️ 这句只在黑屏刚上来时亮一下 —— 0.25 秒后 `_prog_tick` 就会用真进度盖掉,
             #    所以**不拼数字**(总秒数到那时还没算出来), 只写名字。
-            self._set_bench_msg("单核浮点测试")
+            self._set_bench_msg("单核弹珠物理测试")
             BackgroundThread(target=self._run_benchmark, daemon=True).start()
         else:
             Clock.schedule_once(self._wait_idle_then_bench, 0.5)
 
     def _run_benchmark(self):
-        """**两波**: 波 1 测性能(峰值, 带间隔) -> 波 2 测高压(衰减, 一秒不停)。
-
-        ⚠️⚠️ **顺序不能反**: 波 2 会把这台机器烤热, 反过来的话波 1 就不再是"峰值"了 ——
-           那是白测。
-        ⚠️ **两波各自采一遍 CPU 频率**(`_freq_sampler_start`), 分开存。
-           为什么必须单独采: 日志里那行「CPU 频率(采样期)」采的是**渲染窗口**那二十几秒,
-           与物理跑分**不是同一段时间** —— 拿它解释跑分的差异是**张冠李戴**。
-        ⚠️ 采样线程每 0.5 秒只读几次小文件, 对跑分的 GIL 干扰可忽略。
-        """
-        # ---- 波 1: 测性能(峰值) ----
+        """快速测试的原生单线程阶段，单独采集计算期间的频率。"""
+        _PHYS_STARTED_AT[0] = None
         _f1, _s1 = _freq_sampler_start()
         self._phys_started = True
 
@@ -2221,11 +2258,17 @@ class BenchMixin(object):
         _bench_prio_before = _bench_raise_thread_priority()
         try:
             flights, frames, fps_list, cpu_secs = benchmark_trajectories(on_sample=_on_sample)
+        except Exception:
+            import logging
+            logging.exception('Native quick benchmark failed')
+            Clock.schedule_once(lambda dt: self._low_restore_fixed('physics_failed'), 0)
+            return
         # ⚠️ **`finally` 的第一行必须是还原动作** —— 门禁 L6 是照"finally 首行"查配对的。
         #    ⚠️ `_bench_fps_lock_off` **必须带 `phys=True`**, 与上面的 `lock_on(phys=True)`
         #       配对 —— 少一个就只增不减 ⇒ 跑完一次跑分后帧率**再也回不去**。
         finally:
             _bench_fps_lock_off(phys=True)
+            _s1[0] = True
             # ⚠️ **把弹珠数/投中数还回去** —— 放在 `finally` 里是刻意的: **异常路径也得还**。
             #    ⚠️ 必须在 `_bench_fps_lock_off` **之后** —— 门禁 L6 查的是 `finally:` 的**首行**。
             self._bench_counters_end()
@@ -2234,7 +2277,6 @@ class BenchMixin(object):
             Clock.schedule_once(lambda dt: self._hide_bench_dim(), 0)
             _bench_restore_thread_priority(_bench_prio_before)
             _bench_restore_cpu_affinity(_bench_aff_before)
-        _s1[0] = True
         _f1.sort()
         self._phys_freq_p50 = _f1[len(_f1) // 2] if _f1 else 0
         self._phys_freq_n = len(_f1)
@@ -2256,19 +2298,6 @@ class BenchMixin(object):
         self._phys_speed = [round(float(x), 1) for x in _BENCH_SPEED]
         self._phys_render_fps = [round(float(x), 2) for x in _BENCH_RENDER_FPS]
         self._phys_alloc = [round(float(x), 1) for x in _BENCH_ALLOC]
-        # ⚠️ **归一化跑分** = 中位步/秒 ÷ 中位纯算术探针 × 1e6。
-        #    为什么要有它(真机三轮定案): "中位步/秒"**会被渲染帧率污染** —— 实测同一台机器
-        #    ①(渲染120.3fps) 18943 vs ③(渲染80.4fps) 21580, 差 13.9%, 而两次的**纯算术探针
-        #    只差 1.1%**(核心速度一样)。把核心速度因子除掉之后, 剩下的才是"这台机器跑物理"
-        #    的相对好坏 ⇒ **跨帧率设定比较只能用这个数**。
-        #    ⚠️ 它**不是**"机器快不快"的绝对指标(那要看步/秒本身) —— 两个一起看。
-        _sp_med = 0.0
-        if self._phys_speed:
-            _ss = sorted(x for x in self._phys_speed if x > 0)
-            _sp_med = _ss[len(_ss) // 2] if _ss else 0.0
-        _fp = sorted(float(x) for x in (fps_list or []) if x > 0)
-        _fp_med = _fp[len(_fp) // 2] if _fp else 0.0
-        self._phys_norm = int(round(1000000.0 * _fp_med / _sp_med)) if _sp_med > 0 else 0
         # ⚠️ **主测试不再跑高压段**(高压拆成独立按钮)。这里必须**主动清空**, 否则上一次高压
         #    测试的 `_sust_fps` 会残留在内存里, 面板和日志就会把**旧的高压结果**当成这一次的
         #    印出来 —— 那是"印假数", 比没有更糟。
@@ -2372,7 +2401,7 @@ class BenchMixin(object):
         _phys_sorted = sorted(fps_list)
         # ⚠️⚠️ **运算速度取平均值**(原来是中位数), 与 CPU 高压那边**同一条口径**。
         #    ⚠️ 这**一个数牵连很广** —— 成绩面板那行 / 历史表第三列 / `cost_ms`(每发计算用时)
-        #       / `phys_norm`(归一化) **全从它来**。改它是**换口径**, 不只是换显示:
+        #       都读取这一项。
         #       老记录里存的是当年的中位数 ⇒ 跨版本比成绩时**别把两者混着看**。
         #    `_phys_sorted` 仍要留着 —— 下面 `phys_min` / `phys_max` 用它。
         phys_fps = (sum(fps_list) / len(fps_list)) if fps_list else 0.0
@@ -2425,7 +2454,7 @@ class BenchMixin(object):
             # ⚠️ `int()` -> **一位小数**: 「每次飞行平均需 x 步运算」要**一位小数**, 取整就
             #    永远印 `.0` 了。⚠️ 老记录里存的是整数 ⇒ 读出来补 `.0`, 不影响。
             "avg_frames": round(avg_frames, 1),
-            "cost_ms": round(cost_ms, 1),
+            "cost_ms": round(cost_ms, 4),
             # 每发的**飞行用时**(ms, 渲染采样那几发的实测均值) 与**富余倍数**(飞行÷计算)。
             # ⚠️ 老记录没有 ⇒ 详情那行印「—」, **不回填**。
             "flight_ms": flight_ms,
@@ -2445,14 +2474,15 @@ class BenchMixin(object):
             # 保存本次方案。历史里的 CPU 计分时长不等于实际经过时间。
             "render_launches": getattr(self, "_launch_count", None),
             "phys_estimate_s": math.ceil(quick_benchmark_seconds(runs=phys_runs)),
-            "phys_sample_cpu_s": SOC_SAMPLE_CPU_SEC,
+            "phys_engine": ENGINE,
+            "phys_sample_wall_s": SOC_SAMPLE_WALL_SEC,
             "phys_gap_s": SOC_SAMPLE_GAP_SEC,
             # ⚠️ **逐轮步/秒**: 中位数会把"五轮一直低"和"中途掉一轮"压成同一个数 ——
             #    而那是两种病(前者是频率/核心, 后者是温控/系统干预)。面板不印它, 留在 JSON 里。
             "phys_fps_runs": list(getattr(self, "_phys_fps_runs", None) or []),
             # ⚠️ **归一化跑分**: 中位步/秒 ÷ 中位纯算术探针 ×1e6。
             #    ⚠️ **旧记录没有它** ⇒ 面板印「无数据」, **绝不拿步/秒回填**(那是印假数)。
-            "phys_norm": int(getattr(self, "_phys_norm", 0) or 0),
+            "phys_norm": None,
             "phys_speed_runs": list(getattr(self, "_phys_speed", None) or []),
             "phys_alloc_runs": list(getattr(self, "_phys_alloc", None) or []),
             "phys_min": int(phys_min),
@@ -2659,49 +2689,12 @@ class BenchMixin(object):
                                   "「频率掉下去了」还是「缓存被抢了」, 只能看下面那行探针")
             else:
                 _lines.append("# 物理跑分那段的 CPU **逐核**平均频率: **没采到**(非安卓 / 读不到 sysfs)")
-            # ⚠️⚠️ **纯算术探针** —— 把"核心真的慢了"和"缓存被抢了"分开的那把尺子。
-            #    判读写在行里, 因为这一行是给"下一次有人来查这个问题"看的。
-            _ps2 = getattr(self, "_phys_speed", None) or []
-            _ps2 = [x for x in _ps2 if x > 0]
-            if _ps2 and len(_ps2) == len(_pr) and _pr:
-                _lines.append("# 物理跑分**逐轮**纯算术探针(不碰内存): %s  (每秒轮数)"
-                              % " · ".join("%.0f" % x for x in _ps2))
-                # ⚠️ 两个量的**量纲不同**(一个是"步"、一个是"轮"), 直接相除得到的数没有意义。
-                #    要的是**它们各自相对第 1 轮的倍率** —— 两个倍率一比, 才回答得了
-                #    "是核心慢了还是缓存被抢了"。
-                _lines.append("#   相对第 1 轮: **步/秒** %s   |   **探针** %s"
-                              % (" · ".join("%.3f" % (x / _pr[0]) for x in _pr),
-                                 " · ".join("%.3f" % (x / _ps2[0]) for x in _ps2)))
-                _lines.append("#   ⚠️ 上面两串**比一比**: 步/秒掉得**明显比探针多** ⇒ 缓存/内存被抢;"
-                              " 两个**掉得差不多** ⇒ 核心真的慢了")
-                _spr, _sps = max(_ps2) / min(_ps2), max(_pr) / min(_pr)
-                _lines.append("#   本轮内 探针最大/最小 = %.2f 倍 · 步/秒最大/最小 = %.2f 倍  ⇒ %s"
-                              % (_spr, _sps,
-                                 "**步/秒抖得比探针明显 ⇒ 不是核心速度的问题**"
-                                 if _sps > _spr * 1.3 else
-                                 ("**两者抖得差不多 ⇒ 就是核心速度在变**"
-                                  if _spr > 1.3 else "两者都稳(本轮没有可解释的波动)")))
-                # ⚠️ **归一化跑分** —— 跨帧率设定比较**只能**用这个数。
-                _nz = int(getattr(self, "_phys_norm", 0) or 0)
-                if _nz:
-                    _lines.append("#   **归一化跑分** = 中位步/秒 ÷ 中位纯算术探针 ×1e6 = **%d**"
-                                  "   ← **跨帧率设定比跑分只能用这个数**: 步/秒本身会被渲染帧率"
-                                  "污染(实测 120fps 与 80fps 差 13.9%%, 而探针只差 1.1%%)" % _nz)
-                _pa3 = [x for x in (getattr(self, "_phys_alloc", None) or []) if x > 0]
-                if _pa3 and len(_pa3) == len(_ps2):
-                    _lines.append("# 物理跑分**逐轮**对象分配探针(碰分配器+内存): %s  (每秒轮数)"
-                                  % " · ".join("%.0f" % x for x in _pa3))
-                    _lines.append("#   相对第 1 轮: **分配探针** %s   ← 与上面**纯算术探针**那一串比:"
-                                  " 两个**一起掉** = 核心慢; **只有分配探针掉** = **内存/分配器被抢**"
-                                  % " · ".join("%.3f" % (x / _pa3[0]) for x in _pa3))
-                    _lines.append("#   分配/算术 = %s   (这个比值**掉了**就说明内存那一侧变慢,"
-                                  "与核心速度无关)"
-                                  % " · ".join("%.3f" % (_pa3[_i] / _ps2[_i])
-                                               for _i in range(len(_pa3))))
-                else:
-                    _lines.append("# 物理跑分**逐轮**对象分配探针: **没采到**")
-            elif not _ps2:
-                _lines.append("# 物理跑分**逐轮**纯算术探针: **没采到**")
+            _lines.append("# 物理计算使用 %s，步速按实际经过时间统计。以下 Python 探针仅供诊断。" % ENGINE)
+            for key, name in (('_phys_speed', '纯算术'), ('_phys_alloc', '对象分配')):
+                probes = getattr(self, key, None) or []
+                if probes:
+                    _lines.append("# %s探针（轮/秒） %s" %
+                                  (name, " · ".join("%.0f" % x for x in probes)))
             _pa = getattr(self, "_phys_aff", None) or []
             if _pa and any(x for x in _pa):
                 _lines.append("# 物理跑分线程的 **CPU 绑定核**(每轮采一次, `sched_getaffinity`): %s"
@@ -3819,7 +3812,7 @@ class BenchMixin(object):
                   "# 这一段的字段与上面的逐帧表无关 —— 它是**历次跑分**的汇总。",
                   "# 序号,时间,版本,机型,平均帧,中位帧,1%Low,10%Low,p99,p90,"
                   "物理平均步每秒,平均差系数,归一化,飞行ms,富余倍数,电池起,电池止,"
-                  "屏幕Hz,Kivy上限,vsync"]
+                  "屏幕Hz,Kivy上限,vsync,物理引擎"]
         _rev = list(reversed(_h[-100:]))
 
         def _g(_r, _k):
@@ -3835,7 +3828,7 @@ class BenchMixin(object):
                 _g(_r, "phys_fps"), _g(_r, "phys_mad"), _g(_r, "phys_norm"),
                 _g(_r, "flight_ms"), _g(_r, "margin"),
                 _g(_r, "battery_start_c"), _g(_r, "battery_end_c"),
-                _d.get("screen_hz", ""), _d.get("clock_maxfps", ""), _d.get("vsync", ""))))
+                _d.get("screen_hz", ""), _d.get("clock_maxfps", ""), _d.get("vsync", ""), _r.get("phys_engine", "旧版"))))
         _lines.append("# ----- 以下每行是一条记录的完整 JSON（已去掉 diag）-----")
         for _i, _r in enumerate(_rev, 1):
             try:
@@ -4464,13 +4457,14 @@ class BenchMixin(object):
         records=list(reversed(self.hp_history[-100:]))
         def cells(record):
             average,mad=_hp_score(record),record.get("mad")
-            return (_hist_stamp(record.get("time")),"—" if average is None else "%d" % average,
+            mode = "旧版单核" if not record.get("engine") else ("多核" if record.get("mode") == "multi" else "单核")
+            return (_hist_stamp(record.get("time"))+"\n"+mode,"—" if average is None else "%d" % average,
                     "—" if mad is None else "%.2f%%" % float(mad))
         return self._show_history_table("高压测试历史",("时间","平均值\n（步/秒）","平均差系数"),
             records,cells,self._show_hp_detail,self._clear_hp_history,
-            "连续跑分不设轮间休息，成绩可能低于快速测试。\n"
+            "详情可查看本机同版单核与多核的加速倍数。\n"
             "平均值为计分时段内物理引擎每秒模拟的步数。\n平均差系数 = 平均差 ÷ 平均值，越小越稳。",
-            "暂无高压测试记录\n\n在性能测试菜单中选择「开始高压测试」")
+            "暂无高压测试记录\n\n在性能测试菜单中选择「单核」或「多核」")
 
     def _clear_hp_history(self):
         """清空「高压测试历史」——**不可逆, 所以必须先过一道确认**。
@@ -4770,7 +4764,8 @@ class BenchMixin(object):
 
         body.rule()
         estimate = d.get('phys_estimate_s')
-        body.line((' 第二阶段  单核浮点测试', AMBER), '约 %g 秒 ' % estimate if estimate else '', bg=CPU_BAND, **phase)
+        title = '单核弹珠物理测试' if d.get('phys_engine') else '单核浮点测试（旧版）'
+        body.line((' 第二阶段  ' + title, AMBER), '约 %g 秒 ' % estimate if estimate else '', bg=CPU_BAND, **phase)
         score, mad = d.get('phys_fps'), d.get('phys_mad')
         runs = [str(int(v)) for v in (d.get('phys_fps_runs') or [])]
         n = d.get('phys_runs') or len(runs)
@@ -4781,9 +4776,13 @@ class BenchMixin(object):
             body.table([['各轮成绩：' if i == 0 else ''] + runs[i:i+5] for i in range(0, len(runs), 5)],
                        (1.75, 1, 1, 1, 1, 1), row_headers=True)
         gap, sample = d.get('phys_gap_s'), d.get('phys_sample_cpu_s')
-        if n > 1 and gap and sample:
+        if d.get('phys_engine') == ENGINE:
+            body.note('每轮按实际经过的 %g 秒计分，轮间休息 %g 秒。' %
+                      (d['phys_sample_wall_s'], gap))
+            body.note('与高压测试使用相同的弹珠算法，快速测试显示五轮平均成绩。')
+        elif n > 1 and gap and sample:
             body.note('每轮按 %g 秒 CPU 时间计分，轮间休息 %g 秒。' % (sample, gap))
-            body.note('休息有助于降温，成绩可能高于高压测试。')
+            body.note('旧版快速测试与新版高压测试的成绩不能直接比较。')
         steps = d.get('avg_frames')
         if steps is not None or d.get('margin') is not None:
             body.rule()
@@ -4870,12 +4869,13 @@ class BenchMixin(object):
             rates = '/'.join('—' if v is None else '%.1f' % v for v in (fps, low))
             mad = record.get('phys_mad')
             score = '%s/%s' % (record.get('phys_fps', '—'), '—' if mad is None else '%.1f%%' % mad)
-            return _hist_stamp(record.get("time")), rates, score
+            stamp = _hist_stamp(record.get("time"))
+            return (stamp if record.get("phys_engine") else stamp+"\n旧版"), rates, score
 
         return self._show_history_table(
             "快速测试历史", _HIST_COLS, records, cells, self._show_bench_detail, self._clear_bench_history,
             "第一阶段测帧率（帧/秒），第二阶段跑分（步/秒）。\n"
-            "轮间休息 %g 秒，成绩可能高于连续高压测试。\n"
+            "轮间休息 %g 秒，旧版物理成绩不能与新版直接比较。\n"
             "平均差系数 = 平均差 ÷ 平均值，越小越稳。" % SOC_SAMPLE_GAP_SEC,
             "暂无快速测试记录\n\n在性能测试菜单中选择「开始快速测试」", primary=2)
 

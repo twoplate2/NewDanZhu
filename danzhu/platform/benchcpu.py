@@ -2,54 +2,32 @@
 
 ⚠️ 所有 pyjnius / android 的 import 一律在函数体内或 try 里 —— **桌面 import 期必须成功**;
    非安卓一律安全降级并**如实记因**: 拿不到就留空 / 返回 None / 0.0, **绝不印假数**。
-⚠️ `_FREQ_GATE` / `_PHYS_*` / `_BENCH_*` / `_SUST_SPEED` 是**跨模块共享状态**: 写的一侧是跑分
+⚠️ `_FREQ_GATE` / `_PHYS_*` / `_BENCH_*` 是**跨模块共享状态**: 写的一侧是跑分
    线程、读的一侧是主线程 ⇒ 只能走模块级。调用方一律 import 同一份, 另建一份必然静默漂移。
    `_FRAME_CALLS` 的家在 `danzhu/ui/text.py`(见 `benchmark_trajectories` 里的调用点导入)。
-⚠️ 老版把这些常量叫 `SOC_*`(**历史名**: 屏幕上早已全叫 CPU): **标识符一行没改**, 别照这个前缀起新名字。
+⚠️ 老版把这些常量叫 `SOC_*`(**历史名**: 屏幕上早已全叫 CPU): 别照这个前缀起新名字。
 """
 
 import os
-import random
 import threading
 from .scheduling import BackgroundThread
 import time
 
-from ..config import COL_BALL, MISFIRE_POWER
-from ..geo import build_geo
-from ..physics import advance_flight, launch_ball
+from ..config import COL_BALL
+from ..bench.native_hp import library, measure
 from .device import _cpufreq_cores, _cpufreq_mhz, platform
 
-# ⚠️ `SOC_` 是**历史名**(见模块头): 这些标识符一行没改, 看到就当「CPU 高压」读。
-SOC_WARMUP_CPU_SEC = 1.5
-
-# ⚠️ **样本时长 / 轮数 / 间隔**:
-#    · `SOC_SAMPLE_GAP_SEC = 5.0` **就是 Geekbench 6.1 的口径**(6.0 是 2 秒, 官方为了"降低逐次
-#      波动"加长的)—— 间隔够长, SoC 才凉得下来, 测到的才是**峰值**而不是"半烤机"。
-#      ⚠️ **别把它调小**(中间试过 3 秒, 那是往反方向走)。⚠️ 它是**墙钟 sleep**, 要的就是真实散热时间。
-#    · ⚠️ **轮数取奇数 5**: `_bench_done` 取中位数用的是 `sorted(v)[len(v)//2]` —— n=8 时那是
-#      `sorted[4]`, 下面 4 个上面 3 个, 是**上中位数**(报出来偏悲观); 奇数才是真正居中的那个。
-#      ⚠️ 顺带: **5 轮 = 4 个间隔**(不是 5 个) —— 第一轮前不休息, 因为预热刚做完。
-#    · ⚠️ 轮数改了, 状态栏 `物理跑分 d/N` 的分母会**自动跟着变**(它读的就是本常量)。
-#    · ⚠️ **样本时长 4.0**(3.0 → 4.0): 桌面公平赛马显示**掐头能降平均差 6~19%, 而得分 μ 几乎
-#      不动(±0.23%)** ⇒ 这一项买到的是**稳定性**, 不是更高的分。
-SOC_SAMPLE_CPU_SEC = 4.0
+# 快速测试保留原预热、五轮采样和四次休息。五轮步速取算术平均。
+SOC_WARMUP_WALL_SEC = 1.5
+SOC_SAMPLE_WALL_SEC = 4.0
 SOC_SAMPLE_RUNS = 5
 SOC_SAMPLE_GAP_SEC = 5.0
 
 # ⚠️ **高压测试(独立的「高压测试」按钮, 从主测试里拆出来)**: 与波 1 相反, **窗口之间一秒都不停**,
 #    专门看衰减。⚠️ 主测试不再跑高压段 —— 它的时长/参数一个字不动。
 #
-# ⚠️⚠️ **2026-09-15 改口径: 从"CPU 秒"改成"真实时间(墙钟)秒"**。病根: 面板报的是工作线程跑掉的
-#    **CPU 秒**, 而主线程每帧要抢 GIL 渲染 ⇒ 旧口径"压 300 秒"实际要玩家等约 393 秒, 面板却在
-#    300/300 就顶格 = **面板在骗人**。而"猜一个比值去凑"只在测过的机器上成立(换台机器同一个 bug
-#    原样回来)。解法: **让循环条件本身就是墙钟**, 数学上必然在到点那一帧结束, 换任何设备都对得齐。
-#    ⚠️ 代价(已告知玩家): 工作量随设备浮动(步/秒是速率, 仍可比); 旧记录 `sec`=300 是旧口径,
-#       新老**不直接可比**。
-#    ⚠️ 两个名字必须分得清:
-#      `..._WALL_SEC` = 真实时间, 决定**跑多久**; `..._WINDOW_CPU_SEC` = 采样窗口, 仍是 **CPU 秒**,
-#      决定**每份样本多长**("步/秒"的分母)。
+# 单核与多核按同一单调时钟统计每秒完成的物理步数，见 bench/native_hp.py。
 SOC_SUSTAIN_WALL_SEC = 360.0
-SOC_SUSTAIN_WINDOW_CPU_SEC = 1.0
 
 # 成绩按实际经过时间统计，保留整场原始窗口。传感器沿用各自的采样范围。
 HP_SCORE_TRIM_SEC = 5.0
@@ -76,28 +54,9 @@ BENCH_TARGET_LAUNCHES = 5
 #    它们之间只有模块级状态这一条路。
 _FREQ_GATE = [True]
 
-# ---- 波 1 跑分的**按秒进度** ----
-# ⚠️ 走**模块级**: 发布者是 `benchmark_trajectories`(工作线程里的纯函数), 它够不着 RootWidget。
-# ⚠️ 分子/分母的尺子必须是**同一根**: 波 1 的循环条件是 **CPU 秒** ⇒ 进度也用 CPU 秒
-#    (高压那边用墙钟是因为它的循环条件就是墙钟)。拿墙钟当分子会重演"面板顶到顶了活儿还没干完"。
-# ⚠️ 样本之间有 `gap_sec`(5 秒 × 4 次)不烧 CPU ⇒ 那几秒数字**不动**, 那是事实不是卡住。
-_PHYS_PROG = [0.0]        # 已跑掉的 CPU 秒(工作线程写, 主线程读)
-_PHYS_TOTAL_SEC = [0.0]   # 这次一共要跑多少 CPU 秒(每次开跑时按实参算好)
-
-# ⚠️ 模拟盖子里还有"等待"(样本之间的 `gap_sec` 睡眠): 那几秒**不烧 CPU** ⇒ 光看 CPU 秒数字会
-#    **冻住**(玩家 2026-09-16: 「经常出现每秒不更新, 空闲的时候也要更新」)。
-#    ⇒ 分母加上等待总量, 分子加上**实际睡掉的秒数**。两边都是真实时间, 分子不再冻住也不会提前顶头。
-_PHYS_SLEPT = [0.0]       # 已结束的那几段等待的总秒数
-
-# ⚠️ **正在等待的起点**(0 = 没在等)。它必须单独发: 只把睡眠时长在**睡完之后**累加是不够的 ——
-#    睡的那 5 秒里 `_PHYS_SLEPT` 一动不动 ⇒ 数字照样冻着(探针实测冻 2.80 秒)。
-#    ⇒ 把起点也发出去, 由**读的一侧**按墙钟实时累加; 结束时归零并并入 `_PHYS_SLEPT`,
-#      不会重复计一段。
-_PHYS_WAIT_T0 = [0.0]
-
-# ⚠️ `thread_time` 当分母已经排除了 GIL 等待, 但**排不掉"OS 把这条线程调度到哪几个核"** ——
-#    真机实测(同机同设置, 只改帧率设定)物理跑分 12617/19316/21340(**差 69%**)而最大频率只差 9%。
-#    真正的原因**待测**: 逐核频率 + 亲和性就是为此加的。
+# 起跑、计分和轮间等待共用一个单调时钟。
+_PHYS_STARTED_AT = [None]
+_PHYS_TOTAL_SEC = [0.0]
 _BENCH_AFF = []          # 波 1 每一轮采一次 `os.sched_getaffinity(0)`; 拿不到填 None
 
 # 跑分线程的锁核结果。只用于日志: `sched_getaffinity` 只能说明"允许跑在哪些核", 不能证明实际
@@ -109,7 +68,7 @@ _BENCH_CPU_PIN = {}
 #     三处都调 `_bench_pin_fast_cpus()`。别照旧注释做判断。)
 _BENCH_PIN_FAST_CORES = True
 
-# 波 1 每轮的**窗口三段结构**: 起跑段(不计成绩) → 计分段(`SOC_SAMPLE_CPU_SEC` 秒) → 收尾段(不计成绩)。
+# 波 1 每轮的**窗口三段结构**: 起跑段(不计成绩) → 计分段(`SOC_SAMPLE_WALL_SEC` 秒) → 收尾段(不计成绩)。
 # ⚠️⚠️ **两头不对称**, 是桌面 `temp/_window_fair.py` **实测**出来的(一次采集、离线切不同起点, 样本数
 #    完全相同, 消掉系统漂移), 不是拍的 —— 改之前先跑它:
 #   · **掐头 0.5 秒**: 轮间有 5 秒间隔, 大核在那几秒里已落到低频 OPP, 窗口开头在 DVFS 爬坡
@@ -118,16 +77,12 @@ _BENCH_PIN_FAST_CORES = True
 #   · 得分 μ 不受影响(所有档位 μ 变化都在 ±0.23% 内, 噪声级)⇒ 这一整套买到的是**同设备更稳**,
 #     不是"跑得更高"。⚠️ 只影响"统计哪一段", 不碰任何物理/弹珠逻辑。
 _BENCH_HEAD_SEC = 0.5
-_BENCH_TAIL_SEC = 0.0
 # 波 1 每一轮的**纯算术探针**吞吐(见 `_speed_probe`)。⚠️ 它在 `_run_once` **之外**跑,
 # 所以不占"步/秒"的分母; 它自己那份 CPU 时间由 `_speed_probe` 内部计量。
 _BENCH_SPEED = []
 # 波 1 每一轮的**对象分配探针**吞吐(见 `_alloc_probe`)。与 `_BENCH_SPEED` 配成一对:
 # 两个一起掉 = 核心慢; 只有这个掉 = 内存/分配器那一侧被抢。
 _BENCH_ALLOC = []
-# 波 2(高压)每一窗的**纯算术探针**吞吐(见 `_speed_probe`)。⚠️ 和波 1 分开存 ——
-# 两波是**不同的两段时间**(波 1 有间隔、波 2 一秒不停), 混在一起就分不出是哪一段的。
-_SUST_SPEED = []
 # 波 1 每一轮**实际渲染出来**多少帧/秒(用 `_FRAME_CALLS` 的增量 ÷ 墙钟)。
 # ⚠️ **必须有这个数**: "请求 60" 不等于 "拿到 60" —— 真机实测过请求 60 而拿到 80.4fps。
 _BENCH_RENDER_FPS = []
@@ -303,111 +258,26 @@ def _mad_coef(vals):
     return 100.0 * sum(abs(_x - _m) for _x in _v) / len(_v) / _m
 
 
-def quick_benchmark_seconds(warmup_cpu_sec=SOC_WARMUP_CPU_SEC, sample_cpu_sec=SOC_SAMPLE_CPU_SEC,
+def quick_benchmark_seconds(warmup_sec=SOC_WARMUP_WALL_SEC, sample_sec=SOC_SAMPLE_WALL_SEC,
                             runs=SOC_SAMPLE_RUNS, gap_sec=SOC_SAMPLE_GAP_SEC):
     """进度条和结果页共用的估算时长，包含预热、起跑段和轮间等待。"""
-    return ((_BENCH_HEAD_SEC + warmup_cpu_sec)
-            + runs * (_BENCH_HEAD_SEC + sample_cpu_sec)
+    return ((_BENCH_HEAD_SEC + warmup_sec)
+            + runs * (_BENCH_HEAD_SEC + sample_sec)
             + max(0, runs - 1) * float(gap_sec or 0.0))
 
 
-def benchmark_trajectories(warmup_cpu_sec=SOC_WARMUP_CPU_SEC,
-                           sample_cpu_sec=SOC_SAMPLE_CPU_SEC,
+def benchmark_trajectories(warmup_sec=SOC_WARMUP_WALL_SEC,
+                           sample_sec=SOC_SAMPLE_WALL_SEC,
                            runs=SOC_SAMPLE_RUNS,
                            gap_sec=SOC_SAMPLE_GAP_SEC,
                            on_sample=None):
-    """**波 1 —— 测性能(峰值)**: `warmup_cpu_sec` 秒 CPU 预热 + `runs` 轮 x `sample_cpu_sec` 秒样本, 取中位数。
-
-    用工作线程自身的 ``thread_time`` 作时间基准, 排除等待 GIL、渲染和系统调度的墙钟空档;
-    每轮用实际消耗的 CPU 时间作分母(避免旧版「实际跑过 0.7 秒但固定除以 0.7」的偏差)。
-    返回 ``(总发数, 总步数, 各轮步/秒, 各轮实际CPU秒)``。
-
-    ⚠️ 样本之间留 `gap_sec` 秒(**5 秒就是 Geekbench 6.1 的口径**): 没有间隔就是"背靠背烤机",
-       后几轮被自己烤热 —— 那测到的**不是峰值**。要测持续性能走 `benchmark_sustained`(波 2)。
-    ⚠️ **顺序必须是先本函数、再 `benchmark_sustained`** —— 反过来波 2 先把机器烤热, 这里就不是峰值了。
-    ⚠️ 间隔期间**主线程照常渲染**, 采样线程也照常采频率 —— 那正是观察降频的窗口。
-    """
-    # 渲染帧率计数器(`_FRAME_CALLS`)的家在 `danzhu/ui/text.py`(写入口全在那边, 见 device.py
-    # 顶部那段说明); 这里是**调用点导入** —— 平台层在 import 期不许拖 kivy, 也不许反向依赖 ui。
+    """快速测试第二阶段，按真实秒计分，轮间停算。CPU 秒单独记录。"""
     from ..ui.text import _FRAME_CALLS
-    geo = build_geo()
-    cpu_clock = getattr(time, "thread_time", None) or time.process_time
-
-    def _run_once(cpu_seconds, seed):
-        # 每个样本从同一条确定性输入序列起跑，波动反映 SoC 状态，而不是抽到不同球路。
-        rng = random.Random(seed)
-        # ⚠️⚠️ **窗口三段结构: 起跑段(不计) → 计分段 → 收尾段(不计)**(玩家 2026-09-15 建议)。
-        #    头: 轮间有 `gap_sec` 秒间隔, 大核在那几秒里已落到低频 OPP, 窗口开头那几百毫秒在
-        #        DVFS 爬坡 —— 真机 7 份日志里 **5 份的最低轮都是第 2 轮**(锁核后 3/3), 正是这个形状。
-        #    尾: 窗口末尾会被"最后一颗球跑不完"截断, 而且紧挨着下一轮的调度动作。
-        #    `flights` / `frames` / 分母 `used` **同源**, 都只覆盖中间那一段。
-        # ⚠️ 不计分段用**独立的随机流** —— 否则会消耗主序列的随机数、让"跑哪些球"变掉, 历史就不可比了。
-        # ⚠️ 这里只移动"统计哪一段", 跑的仍是原样的 `launch_ball` + `advance_flight`;
-        #    **弹珠逻辑一行不碰**。
-        _warm_rng = random.Random(seed ^ 0x5A5A5A)
-
-        def _burst(deadline, _rng, _count):
-            """跑到本线程 CPU 时间到 `deadline` 为止; `_count` 为假时只跑、不计数。
-
-            ⚠️ 顺手把**按秒进度**发出去(`_PHYS_PROG`)。发布点选在这里是**刻意的** —— 这个 `while`
-               是**每颗球**转一圈(内层那个 `range(4000)` 才是每步), 而一颗球要飞几百步 ⇒ 每次多
-               "取一次时间 + 存一次列表"相对一颗球的成本可以忽略。
-               ⚠️ **绝不能挪进内层 `for`**: v0.7.74 的教训就是"热循环里每步多加一点"直接把跑分拖下去。
-            ⚠️ 循环形状是 `while True` + 一次取值(**不是** `while cpu_clock() < deadline`):
-               **调用次数与判据完全相同** ⇒ 发球的序列一个数都不变(物理逐位不变)。
-            """
-            _fl = _fr = 0
-            while True:
-                _now = cpu_clock()
-                if _now >= deadline:
-                    break
-                _PHYS_PROG[0] = _now - _t0[0]
-                _b = launch_ball(_rng.uniform(MISFIRE_POWER, 1.0), rng=_rng)
-                for _ in range(4000):
-                    _landed = advance_flight(_b, geo)
-                    if _count:
-                        _fr += 1
-                    if _landed is not None:
-                        if _count:
-                            _fl += 1
-                        break
-            return _fl, _fr
-
-        _burst(cpu_clock() + _BENCH_HEAD_SEC, _warm_rng, False)   # 起跑段: 只顶频率
-        _m0 = cpu_clock()
-        flights, frames = _burst(_m0 + cpu_seconds, rng, True)     # 计分段
-        used = max(0.000001, cpu_clock() - _m0)
-        _burst(cpu_clock() + _BENCH_TAIL_SEC, _warm_rng, False)   # 收尾段: 只顶频率
-        return flights, frames, used
-
-    # ⚠️⚠️ **门: 采样间隙里频率不算数**(玩家 2026-09-15: 「必须用跑分时的平均频率(空闲的时候可以
-    #    不计)」)。采样线程是每 0.5 秒无脑采一次的, 而样本之间有 `gap_sec` 秒的 sleep(默认 5 秒 ×
-    #    4 次 = **20 秒**), 那几段应用基本闲着、频率是低频 ⇒ 不关门的话"平均频率"报出来的是
-    #    "跑分 + 休息"的平均, 不是"跑分时"的。
-    # ⚠️ 进门先开门: 预热那一段也算"在跑"(它同样满载)。波 2 **没有间隙**, 门对它恒真 ——
-    #    默认就是 True, 只有本函数会去翻, 互不干扰。
+    lib = library()
     _FREQ_GATE[0] = True
-    # ---- 按秒进度的基准 ----
-    # `_t0` 是"整场跑分开始时的线程 CPU 时间"; 分子 = 当前 CPU 时间 - `_t0`。分母 = **一共要烧多少
-    # CPU 秒** —— 每一段 `_burst` 都是 `_BENCH_HEAD_SEC` 秒的起跑段 + 计分段, 而 `_run_once` 被
-    # 调用 `1(预热) + runs` 次。
-    # ⚠️ 起跑段(每轮 0.5 秒 × (runs+1))**必须算进分母**: 它同样在烧 CPU、同样是玩家在等。
-    # ⚠️ 探针会把参数改小(`temp/_bench_*`), 所以按**实参**现算, 不写死常量。
-    _t0 = [cpu_clock()]
-    _PHYS_PROG[0] = 0.0
-    _PHYS_SLEPT[0] = 0.0
-    _PHYS_WAIT_T0[0] = 0.0
-    # ⚠️ 分母 = CPU 秒总量 + **等待总量**(`runs-1` 次样本间睡眠)。
-    #    两者都是玩家真在等的时间 ⇒ 不会冻住也不会提前顶头。
-    _PHYS_TOTAL_SEC[0] = quick_benchmark_seconds(warmup_cpu_sec, sample_cpu_sec, runs, gap_sec)
-    _run_once(warmup_cpu_sec, 98765)   # 升频/Python 热身，不计成绩
-    # ⚠️⚠️ **把这条线程的 CPU 亲和性记下来**。真机实测(红米 K90 Pro Max): 同一台机器、同样开"均衡",
-    #    只改"手机帧率上限 / 游戏帧率上限"这两个设定, 物理跑分是 **12617 / 19316 / 21340**(差 69%),
-    #    而"最大 CPU 频率"只差 9%。按构造这条线程与刷新率无关(独立线程 + `thread_time` 当分母),
-    #    所以差异只能来自 **OS 把它调度到哪几个核 / 那个核跑多少频率** —— 而那是我们看不见的。
-    #    `sched_getaffinity` 是**唯一**能从应用侧读到"它被限在哪几个核"的口子。
-    #    ⚠️ 非安卓/不支持时拿不到, **如实留空**, 调用方印"没采到", 不印假数。
-    #    ⚠️ **每轮都采**: 亲和性是可能中途变的(系统按负载收窄 cpuset), 只看开头会漏掉。
+    _PHYS_TOTAL_SEC[0] = quick_benchmark_seconds(warmup_sec, sample_sec, runs, gap_sec)
+    _PHYS_STARTED_AT[0] = time.perf_counter()
+    measure(lib, _BENCH_HEAD_SEC + warmup_sec)
     _BENCH_AFF.clear()
     _BENCH_SPEED.clear()
     _BENCH_ALLOC.clear()
@@ -421,31 +291,25 @@ def benchmark_trajectories(warmup_cpu_sec=SOC_WARMUP_CPU_SEC,
             _BENCH_AFF.append(sorted(os.sched_getaffinity(0)))
         except Exception:
             _BENCH_AFF.append(None)
-        if _i == 0:
-            _prev_fc, _prev_wt = _FRAME_CALLS[0], time.time()
         if _i > 0 and gap_sec > 0:
-            _FREQ_GATE[0] = False      # 关门 → 这几秒的频率不进平均
-            _g0 = time.time()
-            _PHYS_WAIT_T0[0] = _g0     # 告诉读的一侧"从这一刻开始在等"
+            _FREQ_GATE[0] = False
             try:
-                time.sleep(gap_sec)    # ⚠️ 只在样本之间停, 第一轮前不停(预热刚做完)
+                time.sleep(gap_sec)
             finally:
-                _FREQ_GATE[0] = True   # ⚠️ finally: 中断了也必须把门开回来
-                _PHYS_WAIT_T0[0] = 0.0     # ⚠️ **先清起点再累加**, 否则这一段被算两次
-                # ⚠️ 用**实测**睡眠时长(不是 `gap_sec` 常量): 系统调度
-                #    可能让 `sleep` 多睡一点, 而进度里那一秒就该是真实的。
-                _PHYS_SLEPT[0] += max(0.0, time.time() - _g0)
-        flights, frames, used = _run_once(sample_cpu_sec, 12345)
-        fps_list.append(frames / used)
+                _FREQ_GATE[0] = True
+        _prev_fc, _prev_wt = _FRAME_CALLS[0], time.perf_counter()
+        measure(lib, _BENCH_HEAD_SEC)
+        flights, samples, used = measure(lib, sample_sec)
+        frames = sum(samples)
+        fps_list.append(frames / sample_sec)
         cpu_seconds_list.append(used)
         # ⚠️ **这一轮实际渲染了多少帧/秒**(见 `_BENCH_RENDER_FPS`): `_FRAME_CALLS` 是
         #    `_frame` 的调用计数, 增量 ÷ 墙钟就是**真实渲染帧率**。用来回答"帧率到底按住了没有"
         #    —— 真机实测过"请求 60 却拿到 80.4"。
         try:
-            _BENCH_RENDER_FPS.append((_FRAME_CALLS[0] - _prev_fc) / max(1e-6, time.time() - _prev_wt))
+            _BENCH_RENDER_FPS.append((_FRAME_CALLS[0] - _prev_fc) / max(1e-6, time.perf_counter() - _prev_wt))
         except Exception:
             _BENCH_RENDER_FPS.append(0.0)
-        _prev_fc, _prev_wt = _FRAME_CALLS[0], time.time()
         # ⚠️ **纯算术探针紧跟在这一轮后面**(见 `_speed_probe`): 同样的热状态、同样的
         #    调度处境。它**不占**上面那个分母(自己计时), 只是给"这一轮的机器到底有多快"
         #    留一个**与内存无关**的参照。
@@ -467,72 +331,6 @@ def benchmark_trajectories(warmup_cpu_sec=SOC_WARMUP_CPU_SEC,
                 on_sample(len(fps_list), runs)
             except Exception:
                 pass
-    return total_flights, total_frames, fps_list, cpu_seconds_list
-
-
-def benchmark_sustained(total_wall_sec=SOC_SUSTAIN_WALL_SEC,
-                        window_cpu_sec=SOC_SUSTAIN_WINDOW_CPU_SEC, *,
-                        window_times=None, started_at=None):
-    """**波 2 —— 测高压(衰减)**: 窗口之间**一秒都不停**, 整整压 `total_wall_sec` 秒**真实时间**。
-
-    与波 1 的区别就一个 —— **没有间隔**。问的问题也不同:
-      波 1 问"这台机器**最好**能跑多快"(峰值, 跨次/跨设置可比);
-      波 2 问"**一直压着跑会掉多少**"(温控衰减, 以及抖成什么样)。
-
-    返回 ``(总发数, 总步数, 各窗口步/秒, 各窗口实际CPU秒)``。
-    ⚠️ 口径与波 1 **逐字相同**(同一条确定性输入序列、`thread_time` 当分母、用实际消耗的 CPU 秒做除法)
-       —— 否则两波的数没法放在一起比。
-    外循环使用单调时钟。可选 window_times 逐窗记录相对起止秒数，不把算术探针算进物理测量。
-    **窗口本身仍是 1 CPU 秒** ——
-       它决定"步/秒"的分母, 不许跟着改。
-       副作用: 外循环在**窗口开始前**判条件, 所以最后一个窗口会**多做 ≤ 一个窗口**的活
-       ⇒ 总墙钟落在 `[total_wall_sec, total_wall_sec + 约1.4秒]`。
-       保留末尾完整窗口供曲线显示，成绩统计只取指定区间。
-    """
-    geo = build_geo()
-    cpu_clock = getattr(time, "thread_time", None) or time.process_time
-
-    def _run_once(cpu_seconds, seed):
-        rng = random.Random(seed)
-        flights = 0
-        frames = 0
-        wall_start = time.perf_counter()
-        t0 = cpu_clock()
-        while cpu_clock() - t0 < cpu_seconds:
-            power = rng.uniform(MISFIRE_POWER, 1.0)
-            b = launch_ball(power, rng=rng)
-            for _ in range(4000):
-                landed = advance_flight(b, geo)
-                frames += 1
-                if landed is not None:
-                    flights += 1
-                    break
-        used = max(0.000001, cpu_clock() - t0)
-        if window_times is not None:
-            window_times.append((wall_start - t_all, time.perf_counter() - t_all))
-        return flights, frames, used
-
-    fps_list = []
-    cpu_seconds_list = []
-    total_flights = 0
-    total_frames = 0
-    # ⚠️ **波 2 也要纯算术探针**(玩家 2026-09-15: 「高压测试的跑分也应该同步修订」)。
-    #    理由和波 1 完全一样: "步/秒"会被**渲染抢内存**污染(波 1 实测 120fps 与 80fps 差 13.9%,
-    #    而探针只差 1.1%)。高压跑 6 分钟, **衰减曲线的绝对值**同样被污染。
-    #    ⚠️ 只在**每个窗口后**跑一次(1 CPU 秒的窗口, 探针 0.05 秒) —— 6 分钟里约 360 次, 累计 18 秒
-    #       的额外 CPU, 占比 5%。**这是有意的**: 探针必须**全程陪着**, 才追得上温控造成的漂移。
-    _SUST_SPEED.clear()
-    t_all = time.perf_counter() if started_at is None else started_at
-    while time.perf_counter() - t_all < total_wall_sec:
-        flights, frames, used = _run_once(window_cpu_sec, 12345)
-        fps_list.append(frames / used)
-        cpu_seconds_list.append(used)
-        total_flights += flights
-        total_frames += frames
-        try:
-            _SUST_SPEED.append(_speed_probe())
-        except Exception:
-            _SUST_SPEED.append(0.0)
     return total_flights, total_frames, fps_list, cpu_seconds_list
 
 

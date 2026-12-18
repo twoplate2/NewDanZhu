@@ -29,9 +29,9 @@ def main():
     def shown():
         return '\n'.join(getattr(w, 'text', '') for w in popup().content.walk())
 
-    def sample(*, total_wall_sec, window_times, started_at):
+    def sample(*, total_wall_sec, window_times, started_at, workers):
         window_times.extend((i, i+1) for i in range(360))
-        return 0, 0, [12000.] * 360, [1.] * 360
+        return [12000.] * 360, [360.] * workers
 
     def run(grain, flags):
         root.game.power_grain = grain

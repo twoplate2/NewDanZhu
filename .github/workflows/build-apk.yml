@@ -97,6 +97,8 @@ jobs:
           required = [Path('assets/sfx/bank.sfx'), *bank, *voices]
           for apk in Path('bin').glob('*.apk'):
               with zipfile.ZipFile(apk) as archive:
+                  for abi in ('arm64-v8a', 'armeabi-v7a'):
+                      assert archive.getinfo(f'lib/{abi}/libdanzhu_hp.so').file_size > 0
                   payload = io.BytesIO(archive.read('assets/private.tar'))
               with tarfile.open(fileobj=payload) as packed:
                   files = {m.name.lstrip('./'): m for m in packed if m.isfile()}

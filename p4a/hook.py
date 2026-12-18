@@ -206,3 +206,17 @@ def after_apk_build(self):
     _inject_manifest(self)
     _inject_game_category(self)
     _inject_theme(self)
+
+
+def before_apk_assemble(self):
+    """Gradle 的 jniLibs.srcDir 为 libs，按本次构建的 ABI 生成测试库。"""
+    import subprocess
+    from pathlib import Path
+    source = Path(__file__).resolve().with_name('hp.cpp')
+    for arch in self.ctx.archs:
+        out = Path('libs') / arch.arch / 'libdanzhu_hp.so'
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([arch.clang_exe, '--target=' + arch.target, '-std=c++17',
+                        '-O3', '-ffp-contract=off', '-fno-exceptions', '-fno-rtti',
+                        '-shared', '-fPIC', '-Wl,-z,defs', '-Wl,-z,max-page-size=16384',
+                        str(source), '-lm', '-o', str(out)], check=True)

@@ -51,10 +51,10 @@ def main():
         click('关闭')
 
     values = [14217] * 5 + [12000] * 340 + [10800] * 10 + [12685] * 5
-    def sample(*, total_wall_sec, window_times, started_at):
+    def sample(*, total_wall_sec, window_times, started_at, workers):
         assert total_wall_sec == 360 and started_at == clock.t
         window_times.extend((i, i+1) for i in range(360))
-        return 0, 0, values, [1.] * 360
+        return [v * (6 if workers > 1 else 1) for v in values], [360.] * workers
 
     Window.size = (360, 640)
     pump()
@@ -80,6 +80,28 @@ def main():
     root._show_hp_detail(rec)
     pump()
     check_result()
+    root._hp_mode = 'multi'
+    with patch.object(B, 'available_workers', return_value=8), \
+            patch.object(B, '_bench_pin_fast_cpus', side_effect=AssertionError('多核误绑核')), \
+            patch.object(B, '_bench_raise_thread_priority', side_effect=AssertionError('多核误提权')), \
+            patch.object(B, '_freq_sampler_start', return_value=([], [False])), \
+            patch.object(B, '_battery_sampler_start', return_value=([], [False], power)), \
+            patch.object(B, 'benchmark_sustained', side_effect=sample):
+        root._run_hp_test()
+        pump()
+    def check_ratio():
+        text = ''.join(getattr(w, 'text', '') for w in popup().content.walk()).replace('\n', '')
+        assert '多核平均加速倍数' in text and text.count('6.00 倍') == 2, text
+        assert '75.0%' in text and '8 个计算线程' in text
+        click('关闭')
+    check_ratio()
+    root._load_hp_history()
+    multi = root.hp_history[-1]
+    assert multi['mode'] == 'multi' and multi['workers'] == 8
+    for item in (multi, rec):
+        root._show_hp_detail(item)
+        pump()
+        check_ratio()
     legacy = dict(windows=[14217, 12685], first=14217, last=12685, min=12685, decay=10.8, sec=360)
     root._show_hp_detail(legacy)
     pump()
