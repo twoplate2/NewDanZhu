@@ -39,7 +39,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='danzhu_navigation_') as directory, \
             patch.object(App, 'get_running_app', return_value=SimpleNamespace(user_data_dir=directory, layer=None)):
         root._show_bench_menu()
-        for label, close in (('快速测试历史', '关闭'), ('高压历史', '关闭'),
+        for label, close in (('快速测试历史', '关闭'), ('历史', '关闭'),
                              ('帧率测试历史', '关闭'), ('游戏信息', '确定'),
                              ('帧率上限设定', '取消'), ('帧率上限设定', '确定')):
             menu = menu_only()
@@ -93,9 +93,10 @@ def main():
             click(popups()[0], '关闭')
             menu_only()
         with patch.object(root, '_wait_idle_then_hp'):
-            for label, mode in (('单核', 'single'), ('多核', 'multi')):
+            for label, mode in (('单核', 'single'), ('双核', 'dual'), ('多核', 'multi')):
                 click(menu_only(), label)
                 assert not popups() and root._hp_running and root._hp_mode == mode
+                assert root._prog_text().startswith(label+'高压测试')
                 root._hp_fps = [6000, 5800]
                 root._hp_done()
                 pump()

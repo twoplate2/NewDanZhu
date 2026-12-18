@@ -34,11 +34,14 @@ def main():
         assert '取第 5 至 355 秒计分' not in plain and '连续 360 秒' not in plain
         for expected in ('第5至15秒平均',
                          '1200 分', '第345至355秒平均', '1080 分', '下降 10.0%',
-                         '每秒采样最低', '1197 分', '每10秒平均成绩（35组，分）',
-                         '末段比首段', '逐行向右读 →'):
+                         '单秒最低分', '1197 分', '每10秒平均成绩（分）',
+                         '末段比首段'):
             assert expected in plain, (expected, body)
+        assert '单核测试' in plain and '线程平均占用率' in plain
+        assert '提权' not in plain and '跑分没有固定' not in plain
+        assert '逐行向右读' not in plain
         for start in range(5, 355, 50):
-            assert '%d至%d秒' % (start, start+50) in body
+            assert '%d→%d秒' % (start, start+50) in body
         assert body.count('1200') == 34 and body.count('1080') == 1
         assert '14217' not in body and '12685' not in body
         click('成绩曲线')
@@ -81,30 +84,44 @@ def main():
     root._show_hp_detail(rec)
     pump()
     check_result()
-    root._hp_mode = 'multi'
-    with patch.object(B, 'available_workers', return_value=8), \
-            patch.object(B, '_bench_pin_fast_cpus', side_effect=AssertionError('多核误绑核')), \
-            patch.object(B, '_bench_raise_thread_priority', side_effect=AssertionError('多核误提权')), \
-            patch.object(B, '_freq_sampler_start', return_value=([], [False])), \
-            patch.object(B, '_battery_sampler_start', return_value=([], [False], power)), \
-            patch.object(B, 'benchmark_sustained', side_effect=sample):
-        root._run_hp_test()
-        pump()
-    def check_summary(workers):
+    def check_summary(workers, label):
         text = ''.join(getattr(w, 'text', '') for w in popup().content.walk()).replace('\n', '')
         assert all(t not in text for t in ('加速倍数', '并行效率', '再完成一次', '保持率',
                                            '第 325 至 355 秒平均', '不计算每W跑分')), text
-        assert '%d 个计算线程' % workers in text and '平均占用率 100.0%' in text
+        assert '%s测试 · %d 线程' % (label, workers) in text and '线程平均占用率 100.0%' in text
         click('关闭')
-    check_summary(8)
-    root._load_hp_history()
-    multi = root.hp_history[-1]
-    assert multi['mode'] == 'multi' and multi['workers'] == 8
-    for item in (multi, rec):
+    for mode, label, available, workers in (('dual', '双核', 8, 2), ('multi', '多核', 8, 8),
+                                           ('multi', '多核', 2, 2)):
+        root._hp_mode = mode
+        with patch.object(B, 'available_workers', return_value=available), \
+                patch.object(B, '_bench_pin_fast_cpus', side_effect=AssertionError('多核误绑核')), \
+                patch.object(B, '_bench_raise_thread_priority', side_effect=AssertionError('多核误提权')), \
+                patch.object(B, '_freq_sampler_start', return_value=([], [False])), \
+                patch.object(B, '_battery_sampler_start', return_value=([], [False], power)), \
+                patch.object(B, 'benchmark_sustained', side_effect=sample) as run:
+            root._run_hp_test()
+            pump()
+        assert run.call_args.kwargs['workers'] == workers
+        check_summary(workers, label)
+        root._load_hp_history()
+        item = root.hp_history[-1]
+        assert item['mode'] == mode and item['workers'] == workers
         root._show_hp_detail(dict(item, comparison={'speedup': 6}, power_plugged=True,
                                   quick_retention={'percent': 80}))
         pump()
-        check_summary(item['workers'])
+        check_summary(workers, label)
+    before = list(root.hp_history)
+    root._hp_mode = 'dual'
+    with patch.object(B, 'available_workers', return_value=1), \
+            patch.object(B, '_freq_sampler_start', return_value=([], [False])), \
+            patch.object(B, '_battery_sampler_start', return_value=([], [False], power)), \
+            patch.object(B, 'benchmark_sustained') as run:
+        root._run_hp_test()
+        pump()
+    run.assert_not_called()
+    assert root.hp_history == before
+    assert '双核测试至少需要两个可用核心' in ''.join(getattr(w, 'text', '') for w in popup().content.walk())
+    click('关闭')
     legacy = dict(windows=[14217, 12685], first=14217, last=12685, min=12685, decay=10.8, sec=360)
     root._show_hp_detail(legacy)
     pump()

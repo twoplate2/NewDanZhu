@@ -170,7 +170,7 @@ class Results(ScrollView):
         self.rows.bind(minimum_height=self.rows.setter('height'))
         self.add_widget(self.rows)
 
-    def line(self, *cells, weights=None, align='left', bg=None, height=20):
+    def line(self, *cells, weights=None, align='left', bg=None, height=20, bold_first=False):
         row = BoxLayout(size_hint_y=None, height=dp(height), spacing=dp(3))
         if bg:
             shade(row, bg)
@@ -178,10 +178,11 @@ class Results(ScrollView):
         labels = []
         for i, cell in enumerate(cells):
             label = _label(cell, self.font, align if isinstance(align, str) else align[i])
+            label.bold = bold_first and i == 0
             labels.append(label)
             row.add_widget(label)
         original = [label.text for label in labels]
-        minimum = [text_px(t, self.font) + 2 for t in original]
+        minimum = [text_px(label.text, self.font, label.bold) + 2 for label in labels]
         self.preferred_width = max(self.preferred_width, sum(minimum) + row.spacing * (len(cells)-1))
 
         def layout(*_):
@@ -218,9 +219,9 @@ class Results(ScrollView):
         device = str(record.get('device') or '').strip()
         stamp = record.get('time') if history else ''
         if device and stamp:
-            self.line(device, stamp, align=('left', 'right'), weights=(1.7, 1))
+            self.line((device, MUTED), (stamp, MUTED), align=('left', 'right'), weights=(1.7, 1))
         elif device or stamp:
-            self.line(device or stamp, height=23)
+            self.line((device or stamp, MUTED), height=23)
 
     def rule(self, height=10):
         row = BoxLayout(size_hint_y=None, height=dp(height))

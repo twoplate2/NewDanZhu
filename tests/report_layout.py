@@ -11,7 +11,7 @@ def main():
     from kivy.core.window import Window
     from kivy.metrics import dp, sp
     from kivy.uix.label import Label
-    from danzhu.ui.reports import Results, GOLD, MINT, CORAL, BLUE, CPU_BAND, RENDER_BAND
+    from danzhu.ui.reports import Results, GOLD, MINT, CORAL, MUTED, CPU_BAND, RENDER_BAND
     from danzhu.ui.widgets import LandLayer, RotPopup
     from danzhu.config import hex_rgb
 
@@ -51,9 +51,12 @@ def main():
                memory_rss_max_bytes=200000000, memory_rss_delta_bytes=20000000)
     from danzhu.bench.native_hp import ENGINE
     root.hp_history = [hp, dict(hp, engine=ENGINE, mode='single', mean=1135796),
+                       dict(hp, engine=ENGINE, mode='dual', mean=2200000),
                        dict(hp, engine=ENGINE, mode='multi', mean=13895500,
                             time='2026-12-19 00:16')]
-    root.bench_history = [quick]*5
+    root.bench_history = [quick, dict(quick, time='2026-12-19 00:56', phys_engine=ENGINE,
+                                     phys_fps=1491000, phys_mad=.2, render_fps=343.7,
+                                     render_1low=238.4)]
 
     def check(kind, show, host, w, h, sequence=()):
         show()
@@ -88,50 +91,66 @@ def main():
             assert '旧版' not in words and '新版' not in words
         if kind == '高压测试历史':
             expected = [('12-19 00:16', '13896 分', '多核'),
+                        ('12-15 01:33', '2200 分', '双核'),
                         ('12-15 01:33', '1136 分', '单核'),
                         ('12-15 01:33', '12017 步/秒', '单核')]
             assert len(popup._history_rows) == len(expected)
             for (_, cells, _), (stamp, score, mode) in zip(popup._history_rows, expected):
                 assert ' '.join(cells[0].text.split()) == stamp
-                assert cells[1].text.splitlines() == [score, mode]
+                assert cells[1]._history_text.splitlines() == [score, mode]
+                assert cells[1].markup and cells[1].text == (
+                    f'[color={GOLD}]{score}[/color]\n[color=#aaaeb5]{mode}[/color]')
                 assert all(len(c._label._cached_lines) <= 2 for c in cells)
         if kind == '快速测试历史':
             assert '轮间休息' not in words and '帧率单位' not in words
-            assert '13106步/秒' in words and '（帧/秒）' in words
+            assert '13106步/秒' in words
+            _, cells, detail = popup._history_rows[0]
+            assert [cell._history_text for cell in cells] == ['12-19\n00:56', '343.7\n238.4', '1491 分\n0.2%']
+            assert all(abs(c.font_size-detail.font_size) < .01 for c in [*cells,*popup._history_headers])
+            assert '帧/秒' not in words and popup._history_headers[1].text == '平均帧率\n1% Low'
+            assert detail.font_size >= sp(13)
         if kind == '快速分数':
             assert '1136分' in words and '1135796' not in words
         if kind == '多核分数':
             assert '13896分' in words and '13076分' in words
-            thread = next(l for l in labels if '16 个计算线程' in l.text)
+            thread = next(l for l in labels if '多核测试 · 16 线程' in l.text)
             usage = next(l for l in labels if '平均占用率' in l.text)
             assert abs(thread.y-usage.y)<1 and '\n' not in thread.text+usage.text
             assert '平均3200MHz（3200到3200）' in words and '平均36.0度（36.0到36.0）' in words
             assert '未采到' in words and '不计算每W跑分' not in words
             assert '加速倍数' not in words and '再完成一次' not in words
-            period = next(l for l in labels if l.text == '5至55秒')
+            score = next(l for l in labels if l.text == '13896 分')
+            assert score.bold and tuple(score.color)[:3] == tuple(hex_rgb(GOLD))
+            period = next(l for l in labels if l.text == '5→55秒')
             assert tuple(period.color)[:3] == tuple(hex_rgb('#aaaeb5'))
         if kind == '快速测试详情':
-            assert all(t in words for t in ('蓄力','落袋','1802帧（8.70%）','全程电池温度'))
+            assert all(t in words for t in ('蓄力','落袋','1802帧（8.70%）','电池温度：36.0度→36.0度'))
             if normal_portrait:
-                for term in ('自动发射', '平均飞行', '慢帧（低于', '这段时间内'):
+                for term in ('自动发射', '平均飞行', '慢帧（低于', '单次飞行期间'):
                     label = next(l for l in labels if term in l.text)
                     assert label.parent.orientation == 'horizontal' and '\n' not in label.text, label.text
             assert '实测56.2秒' in words and '约45秒' in words and '预计' not in text
             assert '轮间休息5秒' in words
-            assert '弹珠平均飞行4.99秒，每次模拟平均需261.2步' in words
-            assert 'CPU可完成约250.5次飞行模拟' in words
+            assert '每次飞行模拟平均需要261.2步' in words
+            assert 'CPU可模拟约250次' in words
             first, second = [next(l for l in labels if name in l.text) for name in ('第一阶段', '第二阶段')]
             assert first.y > second.y and CPU_BAND != RENDER_BAND
             assert first.parent._report_rect and second.parent._report_rect
             head = next(l for l in labels if l.text=='场景')
-            assert not hasattr(head.parent, '_report_rect') and tuple(head.color)[:3] == tuple(hex_rgb(BLUE))
+            assert not hasattr(head.parent, '_report_rect') and tuple(head.color)[:3] == tuple(hex_rgb(MUTED))
         if kind == '帧率测试总结':
             assert '5m25s' in words and '1%Low（全程）' in words and '末次比首次+20.0MB' in words
             assert not any(x in text for x in ('游戏信息面板', 'RSS', '字节', '应用提交间隔'))
         if kind == '帧率测试历史':
             assert '5m25s' in text
+            assert '每次投入弹珠数' not in text and '按全程最慢' not in text
+            assert len(popup.content.children) == 3
+            assert abs(popup._history_scroll.y-popup._history_actions.top-dp(8)) < 1
             assert all(labels[0].text.split() == ['12-15', '01:33'] for _, labels, _ in popup._history_rows)
         if kind == '性能测试':
+            buttons = sorted((l for l in labels if l.text in ('单核','双核','多核','历史')), key=lambda l:l.x)
+            assert [b.text for b in buttons] == ['单核','双核','多核','历史']
+            assert len({b.y for b in buttons}) == 1
             assert '约需100秒' in words and '100秒内' not in words and '连续360秒' in words
         for body in (c for c in popup.content.children if isinstance(c, Results)):
             assert body.height > dp(100)

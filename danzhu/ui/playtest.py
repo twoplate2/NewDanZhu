@@ -515,9 +515,7 @@ class PlaytestMixin:
                     '%s / %s' % (_number(m.get('average_fps'), 2), _number(m.get('low_1pct_fps'), 2)))
         return self._show_history_table('帧率测试历史', ('时间', '时长\n投入 / 返还', '平均帧率 /\n1% Low'),
             list(reversed(self._load_playtest_history())), cells, self._show_playtest_detail,
-            self._clear_playtest_history, 'h 时　m 分　s 秒　每次投入弹珠数 / 期望返还比例\n'
-            '帧率单位为帧/秒。1% Low 按全程最慢 1% 帧计算。',
-            '暂无帧率测试记录', primary=2)
+            self._clear_playtest_history, None, '暂无帧率测试记录', primary=2)
 
     def _clear_playtest_history(self):
         content=BoxLayout(orientation='vertical',spacing=dp(8),padding=dp(12))
