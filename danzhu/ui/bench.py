@@ -178,6 +178,23 @@ def _flight_segments(frames):
     return [s for s in segs if s[0] > 0]
 
 
+# 存档和计算始终使用原始步/秒。只在展示原生跑分时换算，兼容 1.2.0 的记录。
+_STEPS_PER_POINT = 100
+
+
+def _score_value(record, rate):
+    if rate is None:
+        return None
+    if record.get('engine') == ENGINE or record.get('phys_engine') == ENGINE:
+        return float(rate) / _STEPS_PER_POINT
+    return rate
+
+
+def _score_text(record, rate):
+    value = _score_value(record, rate)
+    return '—' if value is None else str(round(value))
+
+
 def _bench_menu_desc():
     """每项说明与对应的开始、历史按钮相邻。"""
     return (
@@ -612,12 +629,16 @@ class BenchMixin(object):
             body.note(prefix + '取第 %g 至 %g 秒计分（共 %g 秒）' % (start, end, end-start))
         else:
             body.line('旧版统计', '连续高压测试 %g 秒' % duration if duration else '首末单次采样')
-        average, mad = _hp_score(d), d.get('mad')
+        average = d['mean'] if d.get('engine') == ENGINE and 'mean' in d else _hp_score(d)
+        mad = d.get('mad')
         if mad is None and not d.get('score_method'):
             mad = _mad_coef([int(x) for x in d.get('windows') or [] if x > 0])
 
+        native = d.get('engine') == ENGINE
+        score_unit = '分' if native else '步/秒'
+
         def score(value):
-            return '—' if value is None else '%d 步/秒' % round(value)
+            return '—' if value is None else _score_text(d, value) + ' ' + score_unit
 
         thirds = dict(weights=(1.01, 1.23, .95), align='center')
         body.rule()
@@ -625,6 +646,7 @@ class BenchMixin(object):
         body.line((score(average), GOLD), score(d.get('min')),
                   ('—' if mad is None else '%.2f%%' % mad, MINT), **thirds)
         if d.get('engine') == ENGINE:
+            body.note('每秒完成 %d 步物理计算计 1 分。' % _STEPS_PER_POINT)
             n = d['workers']
             body.note(('单核' if n == 1 else '多核') + '高压测试，%d 个计算线程，平均占用率 %.1f%%' %
                       (n, d['worker_usage']))
@@ -635,8 +657,8 @@ class BenchMixin(object):
                 retention = quick_retention(d, self.bench_history)
             if retention:
                 body.line('单核末段性能保持率', '%.1f%%' % retention['percent'])
-                body.note('末段 30 秒平均成绩除以 %s 快速测试的五轮平均成绩（%d 步/秒）。' %
-                          (retention['time'], retention['score']))
+                body.note('末段 30 秒平均成绩除以 %s 快速测试的五轮平均成绩（%s）。' %
+                          (retention['time'], score(retention['score'])))
             pair = d.get('comparison')
             if history and not pair:
                 pair = comparison(d, self.hp_history)
@@ -658,13 +680,13 @@ class BenchMixin(object):
             body.line((score(groups[0]), GOLD), (score(groups[-1]), GOLD),
                       _change(d.get('decay')), **thirds)
             body.rule()
-            body.line('每%g秒平均成绩（%d组，步/秒）' % (step, len(groups)),
+            body.line('每%g秒平均成绩（%d组，%s）' % (step, len(groups), score_unit),
                       ('逐行向右读 →', BLUE), weights=(2.3, 1), align=('left', 'right'))
             rows = []
             for i in range(0, len(groups), 5):
                 stop = min(i+5, len(groups))
                 period = '%g至%g秒' % (start+i*step, start+stop*step)
-                cells = [(str(round(groups[k])), GOLD if k in (0, len(groups)-1) else COL_TEXT)
+                cells = [(_score_text(d, groups[k]), GOLD if k in (0, len(groups)-1) else COL_TEXT)
                          for k in range(i, stop)]
                 rows.append([(period, BLUE)] + cells + [''] * (5-len(cells)))
             body.table(rows, (1.95, 1, 1, 1, 1, 1), striped=True, row_headers=True)
@@ -703,7 +725,7 @@ class BenchMixin(object):
         elif d.get('power_status_known') is False and d.get('power_mean') is not None:
             body.note('无法确认供电状态，不计算每W跑分', CORAL)
         elif d.get('ppw') is not None and d.get('power_status_known', True):
-            body.note('每W跑分：%d 步/秒' % int(d['ppw']), MINT)
+            body.note('每W跑分：' + score(d['ppw']), MINT)
         if not history:
             for note in (self._hp_cpu_pin_line(), self._hp_tid_prio_line()):
                 body.note(note)
@@ -2622,6 +2644,8 @@ class BenchMixin(object):
             _pf = getattr(self, "_bench_phys_freq", None)
             _pm = int(getattr(self, "_bench_phys_now", 0) or 0)
             if _pm > 0:
+                _lines.append("# 新版物理平均成绩 %s 分（每秒 %d 步计 1 分）" %
+                              (_score_text({"phys_engine": ENGINE}, _pm), _STEPS_PER_POINT))
                 # ⚠️ **代表值用平均, 不用中位**; 而且这个平均是**跑分时**的
                 #    —— 样本之间的 sleep 段已被 `_FREQ_GATE` 滤掉。
                 _pfm = int((_pf or {}).get("mean", 0) or 0) or int((_pf or {}).get("p50", 0) or 0)
@@ -3812,7 +3836,7 @@ class BenchMixin(object):
                   "# 这一段的字段与上面的逐帧表无关 —— 它是**历次跑分**的汇总。",
                   "# 序号,时间,版本,机型,平均帧,中位帧,1%Low,10%Low,p99,p90,"
                   "物理平均步每秒,平均差系数,归一化,飞行ms,富余倍数,电池起,电池止,"
-                  "屏幕Hz,Kivy上限,vsync,物理引擎"]
+                  "屏幕Hz,Kivy上限,vsync,物理引擎,新版平均成绩（分）"]
         _rev = list(reversed(_h[-100:]))
 
         def _g(_r, _k):
@@ -3828,7 +3852,8 @@ class BenchMixin(object):
                 _g(_r, "phys_fps"), _g(_r, "phys_mad"), _g(_r, "phys_norm"),
                 _g(_r, "flight_ms"), _g(_r, "margin"),
                 _g(_r, "battery_start_c"), _g(_r, "battery_end_c"),
-                _d.get("screen_hz", ""), _d.get("clock_maxfps", ""), _d.get("vsync", ""), _r.get("phys_engine", "旧版"))))
+                _d.get("screen_hz", ""), _d.get("clock_maxfps", ""), _d.get("vsync", ""), _r.get("phys_engine", "旧版"),
+                _score_text(_r, _r.get("phys_fps")) if _r.get("phys_engine") == ENGINE else "")))
         _lines.append("# ----- 以下每行是一条记录的完整 JSON（已去掉 diag）-----")
         for _i, _r in enumerate(_rev, 1):
             try:
@@ -4456,14 +4481,15 @@ class BenchMixin(object):
     def _show_hp_history(self):
         records=list(reversed(self.hp_history[-100:]))
         def cells(record):
-            average,mad=_hp_score(record),record.get("mad")
+            average = record.get("mean") if record.get("engine") == ENGINE else _hp_score(record)
+            mad = record.get("mad")
             mode = "旧版单核" if not record.get("engine") else ("多核" if record.get("mode") == "multi" else "单核")
-            return (_hist_stamp(record.get("time"))+"\n"+mode,"—" if average is None else "%d" % average,
+            return (_hist_stamp(record.get("time"))+"\n"+mode, _score_text(record, average),
                     "—" if mad is None else "%.2f%%" % float(mad))
-        return self._show_history_table("高压测试历史",("时间","平均值\n（步/秒）","平均差系数"),
+        return self._show_history_table("高压测试历史",("时间","平均成绩","平均差系数"),
             records,cells,self._show_hp_detail,self._clear_hp_history,
             "详情可查看本机同版单核与多核的加速倍数。\n"
-            "平均值为计分时段内物理引擎每秒模拟的步数。\n平均差系数 = 平均差 ÷ 平均值，越小越稳。",
+            "新版每秒 100 步计 1 分，旧版单位为步/秒。\n平均差系数 = 平均差 ÷ 平均值，越小越稳。",
             "暂无高压测试记录\n\n在性能测试菜单中选择「单核」或「多核」")
 
     def _clear_hp_history(self):
@@ -4515,7 +4541,10 @@ class BenchMixin(object):
 
     def _show_score_curve(self, record):
         """结果和历史都只绘制分组均值；原始窗口仅用于留档。"""
-        return self._show_hp_curve(record['group_means'],
+        native = record.get('engine') == ENGINE
+        return self._show_hp_curve([_score_value(record, v) for v in record['group_means']],
+                                   unit='分' if native else '步/秒',
+                                   flat_min_range=SpeedCurve.Y_FLAT_MIN_RANGE / _STEPS_PER_POINT if native else None,
                                    score_range=(record['score_start_s'], record['score_end_s']),
                                    group_sec=record['group_sec'])
 
@@ -4568,7 +4597,7 @@ class BenchMixin(object):
         #    (「（横线 = 纵轴刻度）」那个括号也一起删了。)
         if score_range:
             _n2 = self._fit_line(Label(
-                text='每%g秒平均值，共%d组（步/秒）' % (group_sec, len(_w)),
+                text='每%g秒平均值，共%d组（%s）' % (group_sec, len(_w), unit),
                 halign='center', valign='middle', color=hex_rgb(COL_SUB) + (1,),
                 size_hint_y=None, height=max(dp(22), sp(21))), 13)
         elif curve._dual:
@@ -4767,10 +4796,14 @@ class BenchMixin(object):
         title = '单核弹珠物理测试' if d.get('phys_engine') else '单核浮点测试（旧版）'
         body.line((' 第二阶段  ' + title, AMBER), '约 %g 秒 ' % estimate if estimate else '', bg=CPU_BAND, **phase)
         score, mad = d.get('phys_fps'), d.get('phys_mad')
-        runs = [str(int(v)) for v in (d.get('phys_fps_runs') or [])]
+        native = d.get('phys_engine') == ENGINE
+        runs = [_score_text(d, v) if native else str(int(v)) for v in (d.get('phys_fps_runs') or [])]
         n = d.get('phys_runs') or len(runs)
         caption = '%d 轮平均' % n if n else '平均分'
-        body.line((caption + (' —' if score is None else ' %d 步/秒' % score), GOLD),
+        points = _score_text(d, score)
+        if score is not None:
+            points += ' 分' if native else ' 步/秒'
+        body.line((caption + ' ' + points, GOLD),
                   ('平均差系数 ' + ('—' if mad is None else '%.2f%%' % mad), MINT), height=22)
         if runs:
             body.table([['各轮成绩：' if i == 0 else ''] + runs[i:i+5] for i in range(0, len(runs), 5)],
@@ -4779,7 +4812,7 @@ class BenchMixin(object):
         if d.get('phys_engine') == ENGINE:
             body.note('每轮按实际经过的 %g 秒计分，轮间休息 %g 秒。' %
                       (d['phys_sample_wall_s'], gap))
-            body.note('与高压测试使用相同的弹珠算法，快速测试显示五轮平均成绩。')
+            body.note('与高压测试使用相同的弹珠算法，每秒 %d 步计 1 分。' % _STEPS_PER_POINT)
         elif n > 1 and gap and sample:
             body.note('每轮按 %g 秒 CPU 时间计分，轮间休息 %g 秒。' % (sample, gap))
             body.note('旧版快速测试与新版高压测试的成绩不能直接比较。')
@@ -4868,13 +4901,13 @@ class BenchMixin(object):
             fps, low = record.get('render_fps'), record.get('render_1low')
             rates = '/'.join('—' if v is None else '%.1f' % v for v in (fps, low))
             mad = record.get('phys_mad')
-            score = '%s/%s' % (record.get('phys_fps', '—'), '—' if mad is None else '%.1f%%' % mad)
+            score = '%s/%s' % (_score_text(record, record.get('phys_fps')), '—' if mad is None else '%.1f%%' % mad)
             stamp = _hist_stamp(record.get("time"))
             return (stamp if record.get("phys_engine") else stamp+"\n旧版"), rates, score
 
         return self._show_history_table(
             "快速测试历史", _HIST_COLS, records, cells, self._show_bench_detail, self._clear_bench_history,
-            "第一阶段测帧率（帧/秒），第二阶段跑分（步/秒）。\n"
+            "帧率单位为帧/秒。新版每秒 100 步计 1 分，旧版单位为步/秒。\n"
             "轮间休息 %g 秒，旧版物理成绩不能与新版直接比较。\n"
             "平均差系数 = 平均差 ÷ 平均值，越小越稳。" % SOC_SAMPLE_GAP_SEC,
             "暂无快速测试记录\n\n在性能测试菜单中选择「开始快速测试」", primary=2)

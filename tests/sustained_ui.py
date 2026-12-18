@@ -32,8 +32,8 @@ def main():
         body = [w.text for w in widgets if getattr(w, 'text', '')]
         plain = ''.join(body).replace('\n', '')
         for expected in ('连续 360 秒', '取第 5 至 355 秒计分（共 350 秒）', '第5至15秒平均',
-                         '12000 步/秒', '第345至355秒平均', '10800 步/秒', '下降 10.0%',
-                         '每秒采样最低', '11966 步/秒', '每10秒平均成绩（35组，步/秒）',
+                         '12000 分', '第345至355秒平均', '10800 分', '下降 10.0%',
+                         '每秒采样最低', '11966 分', '每10秒平均成绩（35组，分）',
                          '末段比首段', '逐行向右读 →'):
             assert expected in plain, (expected, body)
         for start in range(5, 355, 50):
@@ -50,7 +50,7 @@ def main():
         click('返回')
         click('关闭')
 
-    values = [14217] * 5 + [12000] * 340 + [10800] * 10 + [12685] * 5
+    values = [1421700] * 5 + [1200000] * 340 + [1080000] * 10 + [1268500] * 5
     def sample(*, total_wall_sec, window_times, started_at, workers):
         assert total_wall_sec == 360 and started_at == clock.t
         window_times.extend((i, i+1) for i in range(360))
@@ -75,7 +75,7 @@ def main():
     root._load_hp_history()
     rec = root.hp_history[-1]
     assert rec['windows'] == values and len(rec['window_times']) == 360
-    assert len(rec['group_means']) == 35 and _hp_score(rec) == 11966
+    assert len(rec['group_means']) == 35 and _hp_score(rec) == 1196571
     assert rec['freq_series'] == [3200]*359
     root._show_hp_detail(rec)
     pump()
