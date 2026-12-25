@@ -49,7 +49,7 @@ def check(ok, name, detail=""):
 
 
 CFG_KEYS = ("max_plays", "rtp_target", "bet", "balance", "round_plays",
-            "plays", "hits", "fps_cap_setting", "power_grain", "prefer_fast_cores")
+            "plays", "hits", "fps_cap_setting", "power_grain", "prefer_fast_cores", "hp_minutes")
 
 
 def _game(path, **kw):
@@ -72,6 +72,7 @@ def main():
     g.round_plays = 7
     g.plays = 21
     g.hits = 9
+    g.hp_minutes = 18
     g.fps_cap_setting = 90
     g.power_grain = "每5秒"
     g.prefer_fast_cores = False  # 显式关闭必须能覆盖新版默认开启。
@@ -90,7 +91,7 @@ def main():
     print("\n== 二、读回来逐字段复原 ==")
     g2 = _game(path)
     got = {k: getattr(g2, k) for k in CFG_KEYS}
-    want = dict(zip(CFG_KEYS, (100, 2.0, 50, 4321, 7, 21, 9, 90, "每5秒", False)))
+    want = dict(zip(CFG_KEYS, (100, 2.0, 50, 4321, 7, 21, 9, 90, "每5秒", False, 18)))
     bad = {k: (want[k], got[k]) for k in CFG_KEYS if got[k] != want[k]}
     check(not bad, "%d 个字段逐个复原" % len(CFG_KEYS), "" if not bad else repr(bad))
     check(g2.display_balance == 4321.0 and g2._anim_target_balance == 4321.0,
@@ -119,6 +120,7 @@ def main():
         # ⚠️ 期望值**不许写死字面量** —— 它以前就是写死的 120, 而 2026-09-20 玩家把默认档
         #    改成了"跟随面板最高档"(`FPS_CAP_DEFAULT = FPS_CAP_MAX`), 这条闸当场变红。
         #    挡坏值这个**行为**没变, 变的是"挡回哪一个默认值" ⇒ 期望值必须跟着真源走。
+        ("hp_minutes", 20, 6, "只接受六个时长档位"),
         ("fps_cap_setting", 61, FPS_CAP_DEFAULT, "只认 FPS_CAP_OPTIONS"),
         ("power_grain", "每3秒", "每帧", "只认 POWER_GRAINS=%s" % (POWER_GRAINS,)),
     ]

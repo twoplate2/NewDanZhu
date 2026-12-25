@@ -81,6 +81,7 @@ from ..audio.backend import (ARM_LADDER, SND_SLOW_MS, _FRAME_PROBE, _LOAD_BYTES,
 from ..config import (BENCH_BOARD, BENCH_SEED, COL_BALL, COL_BTN, COL_BTN_OFF, COL_DARKRED,
                       COL_DIV, COL_FIRE, COL_SOC, COL_SUB, COL_TEXT, NUM_SLOTS, POWER_GRAIN_K,
                       START_BEADS, VEIL_TITLE_MIN_SEC, _FPS_INFO, hex_rgb)
+from ..bench.sustained import HP_DEFAULT_MINUTES, HP_INTERVALS
 from ..bench.native_hp import ENGINE, available_workers, benchmark_sustained, is_native_score
 from ..platform.benchcpu import (BENCH_TARGET_LAUNCHES, HP_FREQ_TRIM_SEC, HP_PWR_SKIP_SEC,
                                  HP_SAMPLE_SEC, HP_SCORE_TRIM_SEC, SOC_SUSTAIN_WALL_SEC,
@@ -219,7 +220,7 @@ def _bench_menu_desc():
         ('快速测试', '约需 100 秒', (
             '先自动发射 %d 次弹珠，采集游戏帧率。' % BENCH_TARGET_LAUNCHES,
             '单核弹珠物理测试 %d 轮，间隔 %g 秒。' % (SOC_SAMPLE_RUNS, SOC_SAMPLE_GAP_SEC))),
-        ('高压测试', '连续 %g 秒' % SOC_SUSTAIN_WALL_SEC, (
+        ('高压测试', '1～30 分钟可选', (
             '多核测试使用全部可用核心。',
             '记录持续性能、频率、温度和功耗。')),
         ('帧率测试', '', ('模拟游戏运行，实时查看帧率、功耗和温度。',)),
@@ -289,6 +290,9 @@ class BenchMixin(object):
             # ⚠️ 居中靠 `texture_size / 2`, 不能用固定尺寸: 文字长度会变(`物理演算第3/45秒`)。
             try:
                 _ts = self._bench_msg_lbl.texture.size
+                if _ts[0] > max(1, vp.width - dp(24)):
+                    ratio = max(1, vp.width - dp(24)) / _ts[0]
+                    _ts = (_ts[0] * ratio, _ts[1] * ratio)
                 self._bench_msg_rect.pos = (vp.x + (vp.width - _ts[0]) / 2.0,
                                             vp.y + (vp.height - _ts[1]) / 2.0)
                 self._bench_msg_rect.size = _ts
@@ -341,7 +345,7 @@ class BenchMixin(object):
             #    删掉零损失)。
             _w0 = getattr(self, "_hp_started_at", None)
             _el = (time.perf_counter() - _w0) if _w0 is not None else 0.0
-            _cap = int(SOC_SUSTAIN_WALL_SEC)
+            _cap = self._hp_seconds
             mode = _HP_MODES[getattr(self, '_hp_mode', 'single')]
             return mode + "高压测试：第 %d/%d 秒" % (min(int(_el) + 1, _cap), _cap)
         if self.game._bench_running:
@@ -397,13 +401,28 @@ class BenchMixin(object):
     # ---------------------------------------------------------------- 高压测试
     # ⚠️ **与"性能测试"分开的独立入口**。两者问的问题不同, 时长也差一个量级:
     #      · 性能测试 = 短、**带间隔**、测**峰值**(可比);  约 34 秒
-    #      · 高压测试 = 长、**一秒不停**、测**衰减**;      `SOC_SUSTAIN_WALL_SEC` 秒
+    #      · 高压测试 = 长、**一秒不停**、测**衰减**;      `self._hp_seconds` 秒
     #    ⚠️ 两者互斥: 一个在跑的时候另一个不许进。
+    _hp_minutes = HP_DEFAULT_MINUTES
+
+    @property
+    def _hp_seconds(self):
+        return self._hp_minutes * 60
+
+    def _show_hp_duration(self, mode):
+        def start(minutes):
+            if self.game.set_hp_minutes(minutes):
+                self._bench_menu_run(partial(self._start_hp_test, mode))
+
+        self._show_step_slider(_HP_MODES[mode] + '高压测试', '测试时长：%d 分钟',
+                               tuple(HP_INTERVALS), self.game.hp_minutes, start)
+
     def _start_hp_test(self, mode="single"):
         if getattr(self, '_playtest', None) is not None:
             return
         if getattr(self, "_hp_running", False) or self.game._bench_running:
             return
+        self._hp_minutes = self.game.hp_minutes
         self._hp_mode = mode
         self._hp_error = None
         self._hp_running = True
@@ -442,7 +461,7 @@ class BenchMixin(object):
             Clock.schedule_once(self._wait_idle_then_hp, 0.5)
 
     def _run_hp_test(self):
-        from ..bench.sustained import power_stats, score_windows
+        from ..bench.sustained import power_stats, score_seconds
         # ⚠️ 工作线程: 只写属性, **不碰界面**(界面只能在 Clock 回调里动)。
         # ⚠️ 频率采样线程**在锁核之前就起**(见 `_freq_sampler_start` 的 `win` 那段:
         #    新线程继承创建者的亲和性, 晚起会跟着被钉到性能核上、跟被测线程抢核)。
@@ -451,7 +470,7 @@ class BenchMixin(object):
         mode = getattr(self, '_hp_mode', 'single')
         parallel = mode != 'single'
         _frq, _stop = _freq_sampler_start(_freq_win, use_pin=not parallel)
-        # 电池温度与 CPU 频率用同一个 `[1,359]` 墙钟窗口, 但独立按 1Hz 绝对时刻采集;
+        # 电池温度与 CPU 频率用同一个墙钟窗口，首尾各去掉 1 秒, 但独立按 1Hz 绝对时刻采集;
         # 不与 sysfs 读取耗时绑在一起。同样在锁核前起线程, 避免新线程继承跑分核亲和性。
         _battery_win = [0.0, 0.0]
         # ⚠️ 返回**三**个值 —— 第三个是功率收集器(温度 1Hz + 功率 5Hz 在同一个线程、
@@ -476,7 +495,7 @@ class BenchMixin(object):
             #    ⚠️ 填之前 `win[0] == 0` ⇒ 采样线程**一个都不收** —— 上面那几十毫秒的
             #       锁核/提权阶段本来就不该算进"跑分时的频率"。
             _freq_win[0] = self._hp_wall0 + HP_FREQ_TRIM_SEC
-            _freq_win[1] = self._hp_wall0 + SOC_SUSTAIN_WALL_SEC - HP_FREQ_TRIM_SEC
+            _freq_win[1] = self._hp_wall0 + self._hp_seconds - HP_FREQ_TRIM_SEC
             _battery_win[0] = _freq_win[0]
             _battery_win[1] = _freq_win[1]
             _fc0, _wt0 = _FRAME_CALLS[0], time.time()
@@ -484,7 +503,7 @@ class BenchMixin(object):
                 raise RuntimeError(_HP_MODES[mode] + '测试至少需要两个可用核心')
             _fps, _cpu = benchmark_sustained(
                 workers=self._hp_workers,
-                total_wall_sec=SOC_SUSTAIN_WALL_SEC, started_at=self._hp_started_at,
+                total_wall_sec=self._hp_seconds, started_at=self._hp_started_at,
                 window_times=self._hp_window_times)
             _hp_render_fps = (_FRAME_CALLS[0] - _fc0) / max(1e-6, time.time() - _wt0)
         except Exception as exc:
@@ -542,9 +561,8 @@ class BenchMixin(object):
         self._hp_fps = list(_fps or [])
         self._hp_cpu = list(_cpu or [])
         self._hp_speed = []
-        self._hp_score_data = score_windows(
-            self._hp_fps, self._hp_window_times, duration=SOC_SUSTAIN_WALL_SEC,
-            trim=HP_SCORE_TRIM_SEC, group_sec=HP_SAMPLE_SEC, probes=self._hp_speed)
+        self._hp_score_data = score_seconds(
+            self._hp_fps, self._hp_window_times, minutes=self._hp_minutes, trim=HP_SCORE_TRIM_SEC)
         self._hp_norm = (self._hp_score_data or {}).get('norm', 0)
         _avg_sp = (self._hp_score_data or {}).get('mean')
         self._hp_freq = {"p50": _frq[len(_frq) // 2] if _frq else 0,
@@ -598,7 +616,7 @@ class BenchMixin(object):
         body.meta(d, True)
         duration = d.get('sec')
         groups = d.get('group_means') or []
-        current = d.get('score_method') == 'elapsed_weighted_v1' and groups
+        current = d.get('score_method') in ('elapsed_weighted_v1', 'seconds_v2') and groups
         if current:
             start, end, step = d['score_start_s'], d['score_end_s'], d['group_sec']
         else:
@@ -629,14 +647,17 @@ class BenchMixin(object):
         if current:
             body.line(('第%g至%g秒平均' % (start, start+step), MUTED),
                       ('第%g至%g秒平均' % (end-step, end), MUTED), ('末段比首段', MUTED), **thirds)
-            body.line(score(groups[0]), score(groups[-1]),
+            body.line(score(d.get('first', groups[0])), score(d.get('last', groups[-1])),
                       _change(d.get('decay')), **thirds)
             body.rule()
+            if d.get('score_method') == 'seconds_v2':
+                body.note('测试时长%d分钟，计分不含首尾各5秒。' % (duration // 60))
+            group_start = d.get('group_start_s', start)
             body.line('每%g秒平均成绩（%s）' % (step, score_unit))
             rows = []
             for i in range(0, len(groups), 5):
                 stop = min(i+5, len(groups))
-                period = '%g→%g秒' % (start+i*step, start+stop*step)
+                period = '%g→%g秒' % (group_start+i*step, group_start+stop*step)
                 cells = [(_score_text(d, groups[k]), GOLD if k in (0, len(groups)-1) else COL_TEXT)
                          for k in range(i, stop)]
                 rows.append([(period, _HP_LABEL_COLOR)] + cells + [''] * (5-len(cells)))
@@ -689,7 +710,7 @@ class BenchMixin(object):
         battery = self._hp_battery
         record = dict(score, time=time.strftime("%Y-%m-%d %H:%M"),
                       version=_app_version(), device=self._device_info(),
-                      sec=int(SOC_SUSTAIN_WALL_SEC),
+                      sec=self._hp_seconds,
                       windows=list(self._hp_fps), window_times=list(self._hp_window_times),
                       speed_runs=list(self._hp_speed), freq_pinned=self._hp_freq_pinned,
                       freq_series=[int(x) for x in self._hp_freq_series],
@@ -710,7 +731,7 @@ class BenchMixin(object):
         record['cpu_pin'] = dict(_BENCH_CPU_PIN) if self._hp_workers == 1 else {}
         record.update(engine=ENGINE, mode=getattr(self, '_hp_mode', 'single'),
                       workers=self._hp_workers, worker_cpu_seconds=self._hp_cpu,
-                      worker_usage=100*sum(self._hp_cpu)/(self._hp_workers*SOC_SUSTAIN_WALL_SEC))
+                      worker_usage=100*sum(self._hp_cpu)/(self._hp_workers*self._hp_seconds))
         return record
 
     def _hp_done(self):
@@ -846,7 +867,7 @@ class BenchMixin(object):
             return button
 
         entries = ((0, self._start_bench_test, self._show_bench_history),
-                   (1, self._start_hp_test, self._show_hp_history),
+                   (1, self._show_hp_duration, self._show_hp_history),
                    (3, self._start_playtest, self._show_playtest_history))
         for (name, duration, notes), (palette, start, history) in zip(_bench_menu_desc(), entries):
             body.line((name, GOLD), duration, align=('left', 'right'), weights=(1.4, 1), height=25)
@@ -861,7 +882,10 @@ class BenchMixin(object):
                 actions = [('开始'+name, start)]
             for label, action in actions:
                 run = menu_button(label, palette, height)
-                run.bind(on_release=lambda _, fn=action: self._bench_menu_run(fn))
+                if palette == 1:
+                    run.bind(on_release=lambda _, fn=action: fn())
+                else:
+                    run.bind(on_release=lambda _, fn=action: self._bench_menu_run(fn))
                 row.add_widget(run)
             view = menu_button('历史' if palette == 1 else name+'历史', palette, height)
             view.bind(on_release=lambda _, fn=history: fn())
@@ -3526,7 +3550,9 @@ class BenchMixin(object):
                       % (_app_version(), _head or self._device_info()))
         except Exception:
             pass
-        _L.append("# 窗口: 第 1 ~ 359 秒(连续高压测试 %d 秒)" % int(SOC_SUSTAIN_WALL_SEC))
+        duration = _e.get("sec", self._hp_seconds)
+        if duration:
+            _L.append("# 窗口: 第 1 ~ %d 秒(连续高压测试 %d 秒)" % (duration-1, duration))
         _L.append("# 采样: 5Hz 定长网格, dt=%ss, 共 %d 格(nan = 该格没读到)"
                   % (_m.get("dt", 0.2), len(_pw)))
         _L.append("# ⚠️ 开头已整段剔除 = **读不到的空段**(CPU 刚冲满载时 Binder 被抢占)"
@@ -4445,6 +4471,9 @@ class BenchMixin(object):
             average = record.get("mean") if is_native_score(record) else _hp_score(record)
             mad = record.get("mad")
             mode = _HP_MODES.get(record.get('mode'), '单核')
+            if record.get('sec'):
+                seconds = int(record['sec'])
+                mode += f'{seconds // 60}分钟' if seconds % 60 == 0 else f'{seconds}秒'
             return (_hist_stamp(record.get("time")), _history_score(record, average)+"\n"+mode,
                     "—" if mad is None else "%.2f%%" % float(mad))
         return self._show_history_table("高压测试历史",("时间","平均成绩","平均差系数"),
@@ -4507,7 +4536,8 @@ class BenchMixin(object):
         return self._show_hp_curve([_score_value(record, v) for v in record['group_means']],
                                    unit='分' if native else '步/秒',
                                    flat_min_range=SpeedCurve.Y_FLAT_MIN_RANGE / _STEPS_PER_POINT if native else None,
-                                   score_range=(record['score_start_s'], record['score_end_s']),
+                                   score_range=(record.get('group_start_s', record['score_start_s']),
+                                                record.get('group_end_s', record['score_end_s'])),
                                    group_sec=record['group_sec'])
 
     def _show_hp_curve(self, windows, sec=None, title=None, unit='步/秒', unit_name='窗口',
@@ -4703,7 +4733,7 @@ class BenchMixin(object):
                 # ⚠️ 老记录里**没有**原始电流/电压序列, 所以这三项**显式传空** ——
                 #    让 txt 里那几列印 nan, 而不是退回 `self._hp_*`(上一局的残值)。
                 #    游程那两行只用 W 序列, 照样算得出来。
-                log_extra={"pt": times, "raw": [], "mv": [],
+                log_extra={"sec": r.get("sec"), "pt": times, "raw": [], "mv": [],
                            "meta": {"dt": r.get('power_dt') or 0.2,
                                     "src": r.get('power_src'), "unit": r.get('power_unit'),
                                     "stats": r.get('power_stats')},

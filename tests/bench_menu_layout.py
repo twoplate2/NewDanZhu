@@ -40,7 +40,7 @@ class MenuLayoutTests(unittest.TestCase):
         self.assertEqual(quick[2][1], '单核弹珠物理测试 5 轮，间隔 5 秒。')
         self.assertEqual(quick_benchmark_seconds(), 44.5)
         self.assertEqual(quick_benchmark_seconds(runs=1), 6.5)
-        self.assertEqual(sustained[:2], ('高压测试', '连续 360 秒'))
+        self.assertEqual(sustained[:2], ('高压测试', '1～30 分钟可选'))
         self.assertEqual(frames[0], '帧率测试')
 
 

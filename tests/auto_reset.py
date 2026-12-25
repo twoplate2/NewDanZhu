@@ -59,7 +59,7 @@ _N = [0]
 FAIL = []
 N_OK = [0]
 CFG_KEYS = ("max_plays", "rtp_target", "bet", "balance", "round_plays",
-            "plays", "hits", "fps_cap_setting", "power_grain", "prefer_fast_cores")
+            "plays", "hits", "fps_cap_setting", "power_grain", "prefer_fast_cores", "hp_minutes")
 
 
 def check(ok, name, detail=""):

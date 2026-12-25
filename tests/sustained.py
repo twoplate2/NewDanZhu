@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from danzhu.bench.sustained import power_stats, score_windows
+from danzhu.bench.sustained import HP_INTERVALS, power_stats, score_seconds, score_windows
 
 
 def score(values, times=None, probes=()):
@@ -14,6 +14,22 @@ def score(values, times=None, probes=()):
 
 
 class SustainedTests(unittest.TestCase):
+    def test_duration_groups_and_trim(self):
+        self.assertEqual(list(HP_INTERVALS.items()), [(1,2),(3,5),(6,10),(10,15),(18,30),(30,45)])
+        for minutes, step in HP_INTERVALS.items():
+            n = minutes * 60
+            rates = [1]*5 + [100]*(n-10) + [999]*5
+            spans = [(i, i+1) for i in range(n)]
+            data = score_seconds(rates, spans, minutes=minutes, trim=5)
+            self.assertEqual(data['score_end_s'], n-5)
+            self.assertEqual(len(data['group_means']), n//step)
+            self.assertLessEqual(len(data['group_means']), 40)
+            self.assertEqual(data['group_means'], [sum(rates[i:i+step])/step for i in range(0,n,step)])
+            for key in ('first', 'last', 'mean', 'min'):
+                self.assertEqual(data[key], 100)
+            self.assertEqual(data['mad'], 0)
+            self.assertIsNone(score_seconds(rates[:-1], spans[:-1], minutes=minutes, trim=5))
+
     def test_raw_power_and_charge_guard(self):
         watts = [3.] * 20 + [8.] * 5 + [None, float('nan')]
         battery = [0] * len(watts)

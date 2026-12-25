@@ -3,6 +3,37 @@
 import math
 
 
+# 测试分钟数 -> 全程表格和曲线每组的秒数。顺序与滑条刻度一致。
+HP_INTERVALS = {1: 2, 3: 5, 6: 10, 10: 15, 18: 30, 30: 45}
+HP_DEFAULT_MINUTES = 6
+
+
+def score_seconds(rates, spans, *, minutes, trim):
+    """原生测试每秒一格。分组覆盖全程，计分和首末段对比排除首尾过渡期。"""
+    duration = minutes * 60
+    step = HP_INTERVALS[minutes]
+    if len(rates) != duration or len(spans) != duration or any(
+            a != i or b != i+1 for i, (a, b) in enumerate(spans)):
+        return None
+    if not all(math.isfinite(v) and v > 0 for v in rates):
+        return None
+    begin, end = int(trim), duration - int(trim)
+    if not 0 <= begin < end or end - begin < step:
+        raise ValueError('invalid score range')
+    valid = rates[begin:end]
+    mean = math.fsum(valid) / len(valid)
+    first = math.fsum(valid[:step]) / step
+    last = math.fsum(valid[-step:]) / step
+    groups = [math.fsum(rates[i:i+step]) / step for i in range(0, duration, step)]
+    median = sorted(valid)[len(valid)//2]
+    return dict(score_method='seconds_v2', score_start_s=begin, score_end_s=end,
+                group_start_s=0, group_end_s=duration, group_sec=step, group_means=groups,
+                group_measured_s=[step]*len(groups), first=first, last=last,
+                min=min(valid), mean=mean, median=median, norm=0,
+                mad=100 * math.fsum(abs(v-mean) for v in valid) / len(valid) / mean,
+                decay=100 * (first-last) / first, spread=100 * (max(valid)-min(valid)) / median)
+
+
 def power_stats(watts, plugged, mean_speed, *, duration_s=None):
     """对预热后的原始功率格统计。曲线平滑不参与计分，接入电源时不能据此评估耗电。"""
     values = [v for v in watts if v is not None and math.isfinite(v) and v >= 0]

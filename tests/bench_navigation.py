@@ -94,7 +94,19 @@ def main():
             menu_only()
         with patch.object(root, '_wait_idle_then_hp'):
             for label, mode in (('单核', 'single'), ('双核', 'dual'), ('多核', 'multi')):
-                click(menu_only(), label)
+                from kivy.uix.slider import Slider
+                menu = menu_only()
+                click(menu, label)
+                slider, = [w for w in popups()[0].content.walk() if isinstance(w, Slider)]
+                assert slider.value == (2 if mode == 'single' else 4)
+                slider.value = 5
+                click(popups()[0], '取消')
+                assert menu_only() is menu and root.game.hp_minutes != 30
+                click(menu, label)
+                slider, = [w for w in popups()[0].content.walk() if isinstance(w, Slider)]
+                slider.value = 4
+                click(popups()[0], '确定')
+                assert root.game.hp_minutes == 18 and '/1080 秒' in root._prog_text()
                 assert not popups() and root._hp_running and root._hp_mode == mode
                 assert root._prog_text().startswith(label+'高压测试')
                 root._hp_fps = [6000, 5800]

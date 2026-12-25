@@ -52,7 +52,7 @@ def main():
     from danzhu.bench.native_hp import ENGINE
     root.hp_history = [hp, dict(hp, engine='plinko-f64-v1', mode='single', mean=1135796),
                        dict(hp, engine=ENGINE, mode='dual', mean=2200000),
-                       dict(hp, engine=ENGINE, mode='multi', mean=13895500,
+                       dict(hp, engine=ENGINE, mode='multi', mean=13895500, sec=1800,
                             time='2026-12-19 00:16')]
     root.bench_history = [quick, dict(quick, time='2026-12-19 00:56', phys_engine=ENGINE,
                                      phys_fps=1491000, phys_mad=.2, render_fps=343.7,
@@ -97,10 +97,15 @@ def main():
             assert len(popup._history_rows) == len(expected)
             for (_, cells, _), (stamp, score, mode) in zip(popup._history_rows, expected):
                 assert ' '.join(cells[0].text.split()) == stamp
+                mode += '30分钟' if mode == '多核' else '6分钟'
                 assert cells[1]._history_text.splitlines() == [score, mode]
                 assert cells[1].markup and cells[1].text == (
                     f'[color={GOLD}]{score}[/color]\n[color=#aaaeb5]{mode}[/color]')
                 assert all(len(c._label._cached_lines) <= 2 for c in cells)
+        if kind == '30分钟详情':
+            assert '1575→1800秒' in words and '第1750至1795秒平均' in words
+        if kind == '时长选择':
+            assert '多核高压测试' in words and '测试时长：6分钟' in words
         if kind == '快速测试历史':
             assert '轮间休息' not in words and '帧率单位' not in words
             assert '13106步/秒' in words
@@ -167,7 +172,7 @@ def main():
             buttons = sorted((l for l in labels if l.text in ('单核','双核','多核','历史')), key=lambda l:l.x)
             assert [b.text for b in buttons] == ['单核','双核','多核','历史']
             assert len({b.y for b in buttons}) == 1
-            assert '约需100秒' in words and '100秒内' not in words and '连续360秒' in words
+            assert '约需100秒' in words and '100秒内' not in words and '1～30分钟可选' in words
         for body in (c for c in popup.content.children if isinstance(c, Results)):
             assert body.height > dp(100)
             assert any(tuple(l.color)[:3] == tuple(hex_rgb(GOLD)) for l in labels)
@@ -207,6 +212,11 @@ def main():
                      power_mean=None, power_plugged=True, power_series=[], ppw=None,
                      device='2201123C / Android 15', time='2026-12-19 00:16')
         check('多核分数', lambda:root._show_hp_detail(multi), host, w, h, points)
+        long_run = dict(multi, sec=1800, score_method='seconds_v2', group_start_s=0,
+                        group_end_s=1800, score_end_s=1795, group_sec=45,
+                        group_means=[x*500 for x in raw+raw[:5]])
+        check('30分钟详情', lambda:root._show_hp_detail(long_run), host, w, h, points+points[:5])
+        check('时长选择', lambda:root._show_hp_duration('multi'), host, w, h)
         new_quick = dict(quick, phys_engine=ENGINE, phys_fps=1135796, phys_sample_wall_s=4,
                          flight_physics_ms=15.2, flight_simulations=4990/15.2,
                          phys_fps_runs=[1138184,1133407,1130000,1139900,1137500])
@@ -234,7 +244,7 @@ def main():
             assert count > 1 and cpu.call_count == count
 
         check('轮次设置', root._show_round_settings, host, w, h)
-        print('PASS:', w, h, '11 windows')
+        print('PASS:', w, h, '13 windows')
 
     for width, height in ((320,568),(360,640),(360,780),(540,960)):
         Window.size = (int(dp(width)),int(dp(height)))

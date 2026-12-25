@@ -873,21 +873,15 @@ class PlayMixin(object):
         content.add_widget(ok_btn)
         popup.open()
 
-    def _show_fps_cap_settings(self):
-        """帧率上限设定：拖动滑条选档，确认后持久化并立即重申 Android 高刷请求。"""
+    def _show_step_slider(self, heading, template, values, current, apply, extras=None):
         from kivy.uix.slider import Slider
-        from kivy.uix.switch import Switch
-
-        values = FPS_CAP_OPTIONS
-        current = (self.game.fps_cap_setting if self.game.fps_cap_setting in values
-                   else FPS_CAP_DEFAULT)
         picked = [current]
         content = BoxLayout(orientation='vertical', padding=dp(16), spacing=dp(12))
-        title = self._fit_line(Label(text='帧率上限设定', bold=True, halign='center',
+        title = self._fit_line(Label(text=heading, bold=True, halign='center',
                                      color=hex_rgb(COL_TEXT) + (1,),
                                      size_hint_y=None, height=max(dp(30), sp(31))), 20)
         content.add_widget(title)
-        value_lbl = Label(text='当前设定：%d Hz' % current, font_size='20sp', bold=True,
+        value_lbl = Label(text=template % current, font_size='20sp', bold=True,
                           halign='center', valign='middle', color=hex_rgb(GOLD) + (1,),
                           size_hint_y=None, height=max(dp(34), sp(31)))
         value_lbl.bind(size=lambda w, *_: setattr(w, 'text_size', w.size))
@@ -896,25 +890,14 @@ class PlayMixin(object):
                         value=values.index(current), size_hint_y=None, height=dp(42))
         content.add_widget(slider)
         ticks = BoxLayout(size_hint_y=None, height=dp(20))
-        for hz in values:
-            tick = Label(text=str(hz), font_size='12sp', halign='center', valign='middle',
+        for option in values:
+            tick = Label(text=str(option), font_size='12sp', halign='center', valign='middle',
                          color=hex_rgb(COL_SUB) + (1,))
             tick.bind(size=lambda w, *_: setattr(w, 'text_size', w.size))
             ticks.add_widget(tick)
         content.add_widget(ticks)
-        hint = Label(text='实际帧率上限取三者中的最低值\n屏幕支持、系统设定、本窗口设定',
-                     font_size='12sp', halign='center', valign='middle',
-                     color=hex_rgb(COL_SUB) + (1,), size_hint_y=None)
-        content.add_widget(self._auto_h(fit_phrases(hint), dp(38), dp(4)))
-        cpu_row = BoxLayout(size_hint_y=None,height=dp(38),spacing=dp(8))
-        cpu_row.add_widget(self._fit_line(Label(text='优先性能核（实验）', halign='center'), 16))
-        cpu_switch = Switch(active=self.game.prefer_fast_cores,size_hint_x=None,width=dp(72))
-        cpu_row.add_widget(cpu_switch)
-        content.add_widget(cpu_row)
-        cpu_hint = Label(text='关闭：系统调度\n开启：游戏主线程使用最高性能核组',
-                         font_size='12sp',halign='center',valign='middle',
-                         color=hex_rgb(COL_SUB)+(1,),size_hint_y=None)
-        content.add_widget(self._auto_h(fit_phrases(cpu_hint), dp(38), dp(4)))
+        if extras:
+            extras(content)
         actions = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(8))
         cancel = Button(text='取消', font_size='16sp', bold=True, background_normal='',
                         background_color=hex_rgb(COL_BTN_OFF) + (1,))
@@ -923,30 +906,59 @@ class PlayMixin(object):
         actions.add_widget(cancel)
         actions.add_widget(confirm)
         content.add_widget(actions)
-        popup = self._popup(0.96, 410, title='', content=content,
+        popup = self._popup(0.96, 410 if extras else 260, title='', content=content,
                             auto_dismiss=True, separator_height=0)
         style_popup(popup)
 
         def _pick(_slider, value):
             picked[0] = values[int(round(value))]
-            value_lbl.text = '当前设定：%d Hz' % picked[0]
+            value_lbl.text = template % picked[0]
 
         def _confirm(*_):
-            # 白名单与非法值都在 `Game.set_fps_cap_setting` 里判(非法值返回 False);
-            # `_FPS_USER_CAP[0]` + `_apply_fps_cap()` 由 `fps_cap` 事件做。
-            # ⚠️ 当拍(`_act`): 老版 `_set_fps_cap_setting` 就是在这句里同步重申高刷请求的
-            #    (main.py:20706), 直调会让新上限晚一帧才生效。
-            self._act(self.game.set_prefer_fast_cores, bool(cpu_switch.active))
-            if self._act(self.game.set_fps_cap_setting, picked[0]):
-                self.game_area.center_toast('帧率上限已设为 %d Hz' % picked[0],
-                                            hexcolor=COL_GREEN, size=20, life=1.3)
-            popup.dismiss()
+            confirm.disabled = True
+            popup.dismiss(animation=False)
+            apply(picked[0])
 
         slider.bind(value=_pick)
         cancel.bind(on_release=popup.dismiss)
         confirm.bind(on_release=_confirm)
         popup.open()
         self._popup_fit_content(popup, content)
+
+    def _show_fps_cap_settings(self):
+        """帧率上限设定：拖动滑条选档，确认后持久化并立即重申 Android 高刷请求。"""
+        from kivy.uix.switch import Switch
+
+        values = FPS_CAP_OPTIONS
+        current = (self.game.fps_cap_setting if self.game.fps_cap_setting in values
+                   else FPS_CAP_DEFAULT)
+        cpu_switch = Switch(active=self.game.prefer_fast_cores, size_hint_x=None, width=dp(72))
+
+        def extras(content):
+            hint = Label(text='实际帧率上限取三者中的最低值\n屏幕支持、系统设定、本窗口设定',
+                         font_size='12sp', halign='center', valign='middle',
+                         color=hex_rgb(COL_SUB) + (1,), size_hint_y=None)
+            content.add_widget(self._auto_h(fit_phrases(hint), dp(38), dp(4)))
+            cpu_row = BoxLayout(size_hint_y=None,height=dp(38),spacing=dp(8))
+            cpu_row.add_widget(self._fit_line(Label(text='优先性能核（实验）', halign='center'), 16))
+            cpu_row.add_widget(cpu_switch)
+            content.add_widget(cpu_row)
+            cpu_hint = Label(text='关闭：系统调度\n开启：游戏主线程使用最高性能核组',
+                             font_size='12sp',halign='center',valign='middle',
+                             color=hex_rgb(COL_SUB)+(1,),size_hint_y=None)
+            content.add_widget(self._auto_h(fit_phrases(cpu_hint), dp(38), dp(4)))
+
+        def apply(value):
+            # 白名单与非法值都在 `Game.set_fps_cap_setting` 里判(非法值返回 False);
+            # `_FPS_USER_CAP[0]` + `_apply_fps_cap()` 由 `fps_cap` 事件做。
+            # ⚠️ 当拍(`_act`): 老版 `_set_fps_cap_setting` 就是在这句里同步重申高刷请求的
+            #    (main.py:20706), 直调会让新上限晚一帧才生效。
+            self._act(self.game.set_prefer_fast_cores, bool(cpu_switch.active))
+            if self._act(self.game.set_fps_cap_setting, value):
+                self.game_area.center_toast('帧率上限已设为 %d Hz' % value,
+                                            hexcolor=COL_GREEN, size=20, life=1.3)
+
+        self._show_step_slider('帧率上限设定', '当前设定：%d Hz', values, current, apply, extras)
 
     # ---- 落盘路径(老版是 RootWidget 的 staticmethod; `Game` 只收两个"取路径"的回调) ----
     @staticmethod

@@ -53,6 +53,7 @@ import time
 from collections import deque
 from time import perf_counter_ns
 
+from .bench.sustained import HP_DEFAULT_MINUTES, HP_INTERVALS
 from .audio.synth import SR, pick_peg_variant
 # ⚠️ 中文数字朗读分词**只有一份**, 住在 voice.py —— 这里原来抄了一遍完全相同的实现。
 #    两份纯逻辑各自演化, 表现是「同一个数字在两处读法不同」, 而对账夹具两边都取缺省值时看不出来。
@@ -370,6 +371,7 @@ class Game(object):
         #    改 `sound_mode` 时它**不该**跟着动(老版也不动)。
         #    它单独存一份是为了 `impact_sound` 的第一道闸 —— 见那里的说明。
         self.sfx_enabled = True
+        self.hp_minutes = HP_DEFAULT_MINUTES
         self.fps_cap_setting = FPS_CAP_DEFAULT
         self.prefer_fast_cores = True
         self.power_grain = POWER_GRAIN_DEFAULT
@@ -1594,6 +1596,13 @@ class Game(object):
         self._save_config()
         return True
 
+    def set_hp_minutes(self, minutes):
+        if type(minutes) is not int or minutes not in HP_INTERVALS:
+            return False
+        self.hp_minutes = minutes
+        self._save_config()
+        return True
+
     def set_fps_cap_setting(self, cap):
         """写入用户帧率档位, 并立即按三重上限重算实际目标。返回是否受理。
 
@@ -1658,6 +1667,9 @@ class Game(object):
                         self.hits = cfg["hits"]
                     if isinstance(cfg.get("prefer_fast_cores"), bool):
                         self.prefer_fast_cores = cfg["prefer_fast_cores"]
+                    minutes = cfg.get("hp_minutes")
+                    if type(minutes) is int and minutes in HP_INTERVALS:
+                        self.hp_minutes = minutes
                     if (isinstance(cfg.get("fps_cap_setting"), int)
                             and cfg["fps_cap_setting"] in FPS_CAP_OPTIONS):
                         self.fps_cap_setting = cfg["fps_cap_setting"]
@@ -1712,6 +1724,7 @@ class Game(object):
                 "plays": self.plays,
                 "hits": self.hits,
                 "fps_cap_setting": int(self.fps_cap_setting),
+                "hp_minutes": self.hp_minutes,
                 "prefer_fast_cores": self.prefer_fast_cores,
                 "power_grain": self.power_grain,
             }
