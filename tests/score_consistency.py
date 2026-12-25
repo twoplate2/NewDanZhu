@@ -13,6 +13,16 @@ def main():
     from danzhu.ui import bench as B
     from danzhu.ui.widgets import RotPopup, SpeedCurve
 
+    for key in ('engine', 'phys_engine'):
+        for tag in ('V1', 'V2'):
+            record = {key: 'plinko-f64-' + tag.lower()}
+            assert B._history_score(record, 1147177) == tag + ' 1147 分'
+            assert B._score_text(record, 1147177) == '1147'
+    assert B._history_score({}, 12345) == '12345 步/秒'
+    assert B._android_context(['arm64-v8a'], '', 'qcom') == ''
+    assert '模拟器' in B._android_context(['arm64-v8a'], '', 'ranchu')
+    assert 'ARM on x86' in B._android_context(['x86_64', 'arm64-v8a'], '', 'Xiaomi')
+
     def pump():
         for _ in range(22):
             clock.t += 1/60

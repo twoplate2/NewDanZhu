@@ -23,6 +23,14 @@ API double hp_now() {
 #endif
 }
 
+#if defined(_MSC_VER)
+#define HP_INLINE __forceinline
+#else
+#define HP_INLINE inline __attribute__((always_inline))
+#endif
+
+API int hp_engine_version() { return 2; }
+
 static double clamp(double x, double lo, double hi) {
     return x < lo ? lo : x > hi ? hi : x;
 }
@@ -39,7 +47,7 @@ struct Ball {
         }
     }
 
-    void rect(const double *w, double e) {
+    HP_INLINE void rect(const double *w, double e) {
         if (y < w[1]-BALL_R || y > w[3]+BALL_R) return;
         double cx=clamp(x,w[0],w[2]), cy=clamp(y,w[1],w[3]);
         double dx=x-cx, dy=y-cy, d2=dx*dx+dy*dy;
@@ -59,7 +67,7 @@ struct Ball {
         if (ceiling && vy < 180) vy=180; // fixed zero tilt
     }
 
-    void arc(const double *w) {
+    HP_INLINE void arc(const double *w) {
         constexpr double radius=BALL_R*ARC_VISUAL;
         if (y < w[3]-radius || y > w[1]+radius) return;
         double dx=w[2]-w[0], dy=w[3]-w[1];
@@ -73,7 +81,7 @@ struct Ball {
         reflect(nx,ny,1);
     }
 
-    void peg(const double *p) {
+    HP_INLINE void peg(const double *p) {
         constexpr double rr=BALL_R+PEG_R;
         double dy=y-p[1];
         if (fabs(dy)>rr) return;
@@ -125,7 +133,9 @@ struct Ball {
 constexpr int count=sizeof(speeds)/sizeof(*speeds);
 API int hp_flight(int index, int *slot) {
     if (index<0 || index>=count) return 0;
-    Ball b{PLUNGER_X,PLUNGER_Y,0,-speeds[index],nullptr};
+    // One volatile input per flight prevents reuse of a precomputed result.
+    const volatile double *input = speeds;
+    Ball b{PLUNGER_X,PLUNGER_Y,0,-input[index],nullptr};
     for (int i=1;i<=4000;i++) {
         *slot=b.step();
         if (*slot>=0) return i;
@@ -137,11 +147,10 @@ API int hp_flight(int index, int *slot) {
 // Positive return value counts completed flights, negative values indicate errors.
 // Caller supplies ceil(seconds) zero-initialized buckets.
 API int hp_run(double start,double seconds,uint64_t *steps) {
-    int reference[count], slots[count];
-    for (int i=0;i<count;i++) {
-        reference[i]=hp_flight(i,&slots[i]);
-        if (!reference[i]) return -1;
-    }
+    // Independent V2 answers checked against the Python simulation in tests/native_hp.py.
+    static constexpr int reference[]={286,269,271,206,181,365,288,190,225,183,237,241,273,226,335,196};
+    static constexpr int slots[]={8,2,0,3,3,1,1,6,3,4,3,6,1,0,5,3};
+    static_assert(sizeof(reference)/sizeof(int)==count && sizeof(slots)==sizeof(reference));
     int index=0, slot, flights=0;
     double now=hp_now();
     while (now<start+seconds) {

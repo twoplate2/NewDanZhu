@@ -217,6 +217,6 @@ def before_apk_assemble(self):
         out = Path('libs') / arch.arch / 'libdanzhu_hp.so'
         out.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([arch.clang_exe, '--target=' + arch.target, '-std=c++17',
-                        '-O3', '-ffp-contract=off', '-fno-exceptions', '-fno-rtti',
+                        '-O3', '-fno-fast-math', '-ffp-contract=off', '-fno-exceptions', '-fno-rtti',
                         '-shared', '-fPIC', '-Wl,-z,defs', '-Wl,-z,max-page-size=16384',
                         str(source), '-lm', '-o', str(out)], check=True)

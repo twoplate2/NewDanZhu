@@ -29,6 +29,9 @@ import sys
 #       都刻意不 re-export 任何子模块。
 from danzhu.platform.boot import _boot_log   # noqa: E402
 
+if sys.platform == "win32":
+    # SDL 创建窗口前允许 Windows 输入法显示原生候选词。
+    os.environ["SDL_IME_SHOW_UI"] = "1"
 os.environ.setdefault("KIVY_NO_ARGS", "1")   # 自定义参数自己解析, 别让 Kivy 抢
 _boot_log("boot", "模块开始加载")              # 与老版同名标记(android/main.py:460)
 # 四方向重力感应: 与 buildozer.spec orientation / manifest fullSensor 同值(p4a 会写进

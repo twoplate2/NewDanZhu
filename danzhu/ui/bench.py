@@ -81,7 +81,7 @@ from ..audio.backend import (ARM_LADDER, SND_SLOW_MS, _FRAME_PROBE, _LOAD_BYTES,
 from ..config import (BENCH_BOARD, BENCH_SEED, COL_BALL, COL_BTN, COL_BTN_OFF, COL_DARKRED,
                       COL_DIV, COL_FIRE, COL_SOC, COL_SUB, COL_TEXT, NUM_SLOTS, POWER_GRAIN_K,
                       START_BEADS, VEIL_TITLE_MIN_SEC, _FPS_INFO, hex_rgb)
-from ..bench.native_hp import ENGINE, available_workers, benchmark_sustained
+from ..bench.native_hp import ENGINE, available_workers, benchmark_sustained, engine_label
 from ..platform.benchcpu import (BENCH_TARGET_LAUNCHES, HP_FREQ_TRIM_SEC, HP_PWR_SKIP_SEC,
                                  HP_SAMPLE_SEC, HP_SCORE_TRIM_SEC, SOC_SUSTAIN_WALL_SEC,
                                  SOC_SAMPLE_WALL_SEC, SOC_SAMPLE_GAP_SEC, SOC_SAMPLE_RUNS,
@@ -184,10 +184,19 @@ _HP_LABEL_COLOR = '#aaaeb5'
 _HP_MODES = {'single': '单核', 'dual': '双核', 'multi': '多核'}
 
 
+def _android_context(abis, fingerprint, hardware):
+    # APK 只含 ARM 库。x86 主 ABI 表示转译，不足以确定模拟器品牌。
+    if hardware in ('goldfish', 'ranchu') or 'emulator' in fingerprint.lower():
+        return ' / 模拟器'
+    if abis and abis[0] in ('x86', 'x86_64'):
+        return ' / ARM on x86'
+    return ''
+
+
 def _score_value(record, rate):
     if rate is None:
         return None
-    if record.get('engine') == ENGINE or record.get('phys_engine') == ENGINE:
+    if engine_label(record):
         return float(rate) / _STEPS_PER_POINT
     return rate
 
@@ -200,8 +209,9 @@ def _score_text(record, rate):
 def _history_score(record, rate):
     if rate is None:
         return '—'
-    unit = '分' if ENGINE in (record.get('engine'), record.get('phys_engine')) else '步/秒'
-    return _score_text(record, rate) + ' ' + unit
+    version = engine_label(record)
+    value = _score_text(record, rate)
+    return f'{version} {value} 分' if version else f'{value} 步/秒'
 
 
 def _bench_menu_desc():
@@ -585,7 +595,12 @@ class BenchMixin(object):
             body.note(getattr(self, '_hp_error', None) or '有效时段采样不足，本次未计分。', CORAL)
             return body
         d = record
-        body.meta(d, True)
+        version = engine_label(d)
+        if version:
+            device = (str(d.get('device') or '') + '  ' + version).strip()
+            body.meta(dict(d, device=device), True)
+        else:
+            body.meta(d, True)
         duration = d.get('sec')
         groups = d.get('group_means') or []
         current = d.get('score_method') == 'elapsed_weighted_v1' and groups
@@ -593,12 +608,12 @@ class BenchMixin(object):
             start, end, step = d['score_start_s'], d['score_end_s'], d['group_sec']
         else:
             body.line('连续高压测试 %g 秒' % duration if duration else '首末单次采样')
-        average = d['mean'] if d.get('engine') == ENGINE and 'mean' in d else _hp_score(d)
+        average = d['mean'] if engine_label(d) and 'mean' in d else _hp_score(d)
         mad = d.get('mad')
         if mad is None and not d.get('score_method'):
             mad = _mad_coef([int(x) for x in d.get('windows') or [] if x > 0])
 
-        native = d.get('engine') == ENGINE
+        native = bool(version)
         score_unit = '分' if native else '步/秒'
 
         def score(value):
@@ -698,6 +713,7 @@ class BenchMixin(object):
                     'volt_mean', 'volt_min', 'volt_max', 'amp_mean', 'amp_min', 'amp_max',
                     'wh', 'ppw', 'thermal', 'zones'):
             record[key] = battery.get(key)
+        record['cpu_pin'] = dict(_BENCH_CPU_PIN) if self._hp_workers == 1 else {}
         record.update(engine=ENGINE, mode=getattr(self, '_hp_mode', 'single'),
                       workers=self._hp_workers, worker_cpu_seconds=self._hp_cpu,
                       worker_usage=100*sum(self._hp_cpu)/(self._hp_workers*SOC_SUSTAIN_WALL_SEC))
@@ -2291,7 +2307,10 @@ class BenchMixin(object):
             try:
                 from jnius import autoclass
                 b = autoclass('android.os.Build')
-                return '%s / Android %s' % (b.MODEL, b.VERSION.RELEASE)
+                release = autoclass('android.os.Build$VERSION').RELEASE
+                abis = list(b.SUPPORTED_ABIS)
+                context = _android_context(abis, str(b.FINGERPRINT), str(b.HARDWARE))
+                return '%s / Android %s%s' % (b.MODEL, release, context)
             except Exception:
                 try:
                     import subprocess
@@ -2301,7 +2320,9 @@ class BenchMixin(object):
                     p2 = subprocess.run(['getprop', 'ro.build.version.release'],
                                         capture_output=True, text=True)
                     ver = p2.stdout.strip() or '?'
-                    return '%s / Android %s' % (model, ver)
+                    abi = subprocess.run(['getprop', 'ro.product.cpu.abi'],
+                                         capture_output=True, text=True).stdout.strip()
+                    return '%s / Android %s%s' % (model, ver, _android_context([abi], '', ''))
                 except Exception:
                     return 'Android 设备'
         import platform as pf
@@ -2411,6 +2432,7 @@ class BenchMixin(object):
             "render_launches": getattr(self, "_launch_count", None),
             "phys_estimate_s": math.ceil(quick_benchmark_seconds(runs=phys_runs)),
             "phys_engine": ENGINE,
+            "cpu_pin": dict(getattr(self, "_phys_cpu_pin", {})),
             "phys_sample_wall_s": SOC_SAMPLE_WALL_SEC,
             "phys_gap_s": SOC_SAMPLE_GAP_SEC,
             # ⚠️ **逐轮步/秒**: 中位数会把"五轮一直低"和"中途掉一轮"压成同一个数 ——
@@ -3759,7 +3781,7 @@ class BenchMixin(object):
                 _g(_r, "flight_ms"), _g(_r, "margin"),
                 _g(_r, "battery_start_c"), _g(_r, "battery_end_c"),
                 _d.get("screen_hz", ""), _d.get("clock_maxfps", ""), _d.get("vsync", ""), _r.get("phys_engine", "旧版"),
-                _score_text(_r, _r.get("phys_fps")) if _r.get("phys_engine") == ENGINE else "",
+                _score_text(_r, _r.get("phys_fps")) if engine_label(_r) else "",
                 _g(_r, "flight_physics_ms"), _g(_r, "flight_simulations"))))
         _lines.append("# ----- 以下每行是一条记录的完整 JSON（已去掉 diag）-----")
         for _i, _r in enumerate(_rev, 1):
@@ -4253,7 +4275,7 @@ class BenchMixin(object):
             from .history import DetailCell, NoteButton, manage
             cell_type = DetailCell
             records.sort(key=lambda item: item.get('display_order', -1))
-            weights = (*weights[:3], 88.)
+            weights = (78., 98., 132., 104.) if primary == 2 else (92., 118., 104., 104.)
 
             def open_manager(button):
                 manage(self, popup, records, *management, detail, button)
@@ -4426,7 +4448,7 @@ class BenchMixin(object):
     def _show_hp_history(self):
         records=list(reversed(self.hp_history[-100:]))
         def cells(record):
-            average = record.get("mean") if record.get("engine") == ENGINE else _hp_score(record)
+            average = record.get("mean") if engine_label(record) else _hp_score(record)
             mad = record.get("mad")
             mode = _HP_MODES.get(record.get('mode'), '单核')
             return (_hist_stamp(record.get("time")), _history_score(record, average)+"\n"+mode,
@@ -4487,7 +4509,7 @@ class BenchMixin(object):
 
     def _show_score_curve(self, record):
         """结果和历史都只绘制分组均值；原始窗口仅用于留档。"""
-        native = record.get('engine') == ENGINE
+        native = engine_label(record)
         return self._show_hp_curve([_score_value(record, v) for v in record['group_means']],
                                    unit='分' if native else '步/秒',
                                    flat_min_range=SpeedCurve.Y_FLAT_MIN_RANGE / _STEPS_PER_POINT if native else None,
@@ -4744,9 +4766,11 @@ class BenchMixin(object):
         body.rule()
         estimate = d.get('phys_estimate_s')
         title = '单核弹珠物理测试' if d.get('phys_engine') else '单核浮点测试'
+        native = engine_label(d)
+        if native:
+            title += ' ' + native
         body.line((' 第二阶段  ' + title, AMBER), '约 %g 秒 ' % estimate if estimate else '', bg=CPU_BAND, **phase)
         score, mad = d.get('phys_fps'), d.get('phys_mad')
-        native = d.get('phys_engine') == ENGINE
         runs = [_score_text(d, v) if native else str(int(v)) for v in (d.get('phys_fps_runs') or [])]
         n = d.get('phys_runs') or len(runs)
         caption = '%d 轮平均' % n if n else '平均分'
@@ -4759,7 +4783,7 @@ class BenchMixin(object):
             body.table([['各轮成绩：' if i == 0 else ''] + runs[i:i+5] for i in range(0, len(runs), 5)],
                        (1.75, 1, 1, 1, 1, 1), row_headers=True)
         gap, sample = d.get('phys_gap_s'), d.get('phys_sample_cpu_s')
-        if d.get('phys_engine') == ENGINE:
+        if native:
             body.note('每轮按实际经过的 %g 秒计分，轮间休息 %g 秒。' %
                       (d['phys_sample_wall_s'], gap))
         elif n > 1 and gap and sample:

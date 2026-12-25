@@ -1,5 +1,5 @@
 """Windows 先在项目根目录编译计算库
-zig cc -x c++ -std=c++17 -O3 -ffp-contract=off -shared -fno-exceptions -fno-rtti p4a/hp.cpp -o temp/danzhu_hp.dll
+python -m ziglang cc -x c++ -std=c++17 -O3 -fno-fast-math -ffp-contract=off -shared -fno-exceptions -fno-rtti p4a/hp.cpp -o temp/danzhu_hp_v2.dll
 Linux 可编译 libdanzhu_hp.so 并通过 LD_LIBRARY_PATH 提供。
 """
 import ctypes
@@ -43,6 +43,31 @@ class TestHP(unittest.TestCase):
             actual = ctypes.c_int(-1)
             steps = native.hp_flight(index, ctypes.byref(actual))
             self.assertEqual((steps, actual.value), (i, slot), index)
+
+    def test_version_and_timed_work(self):
+        from danzhu.bench.native_hp import measure
+        native = library()
+        self.assertEqual(native.hp_engine_version(), 2)
+        seq = [native.hp_flight(i, ctypes.byref(ctypes.c_int())) for i in range(16)]
+        flights, buckets, _ = measure(native, .25)
+        cycles, tail = divmod(flights, len(seq))
+        self.assertGreater(cycles, 0)
+        self.assertEqual(sum(buckets), cycles*sum(seq) + sum(seq[:tail]))
+        with patch('danzhu.bench.native_hp.ct.CDLL', return_value=object()):
+            with self.assertRaises(RuntimeError):
+                library()
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows')
+    def test_restore_worker(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from danzhu.platform import benchcpu as cpu
+        def check():
+            before = cpu._bench_pin_fast_cpus()
+            cpu._bench_restore_cpu_affinity(before)
+            if before:
+                self.assertEqual(cpu._BENCH_CPU_PIN['before'], cpu._BENCH_CPU_PIN['restored'])
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(check).result()
 
     def test_workers(self):
         for workers in (1, 2):

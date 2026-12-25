@@ -10,6 +10,7 @@ from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
+from kivy.uix.textinput import TextInput
 
 from ..config import COL_BALL, COL_BTN_OFF, COL_DARKRED, hex_rgb
 from .widgets import RotPopup
@@ -33,7 +34,7 @@ def clip_note(text, used=0):
         if not char.isprintable():
             continue
         used += note_units(char)
-        if used > 8:
+        if used > 10:
             break
         result.append(char)
     return ''.join(result)
@@ -55,6 +56,19 @@ def save_records(path, records):
             except OSError:
                 pass
         return False
+
+
+class NoteInput(TextInput):
+    """拼音预编辑不占备注长度，按选字后的内容计数。"""
+
+    def clear_preedit(self):
+        if self._ime_composition:
+            self.window_on_textedit(None, '')
+
+    def keyboard_on_textinput(self, window, text):
+        # SDL 有时会先提交汉字，随后才发空的 textedit。先移除临时拼音。
+        self.clear_preedit()
+        super().keyboard_on_textinput(window, text)
 
 
 class DetailCell(ButtonBehavior, Label):
@@ -97,8 +111,6 @@ def action(text, callback, color=BLUE):
 
 
 def manage(host, table, records, source, save, reopen, detail, button):
-    from kivy.uix.textinput import TextInput
-
     rows = table._history_rows
     index = next(i for i, row in enumerate(rows) if row[2] is button)
     row, labels, _ = rows[index]
@@ -112,10 +124,16 @@ def manage(host, table, records, source, save, reopen, detail, button):
                      height=min(vh*.94, dp(365)), separator_height=0)
     header = Label(font_size=sp(14))
     box.add_widget(header)
-    box.add_widget(Label(text='备注（最多4个汉字或8个字母）', font_size=sp(14)))
-    field = TextInput(text=button.note, multiline=False, font_name=NOTE_FONT,
+    box.add_widget(Label(text='备注（最多5个汉字或10个字母）', font_size=sp(14)))
+    field = NoteInput(text=button.note, multiline=False, font_name=NOTE_FONT,
                       font_size=sp(17), padding=(dp(10), dp(7)), size_hint_y=1.3)
     field.input_filter = lambda text, undo: clip_note(text, sum(map(note_units, field.text)))
+    def editing(_, focused):
+        host._editing_note = focused
+        if not focused:
+            field.clear_preedit()
+
+    field.bind(focus=editing)
     box.add_widget(field)
     moves = BoxLayout(spacing=dp(7), size_hint_y=1.3)
     options = BoxLayout(spacing=dp(7), size_hint_y=1.3)
@@ -158,6 +176,7 @@ def manage(host, table, records, source, save, reopen, detail, button):
         Clock.schedule_once(lambda dt: table._history_scroll.scroll_to(row, animate=False), 0)
 
     def finish(*_, show=False):
+        field.clear_preedit()
         note = clip_note(field.text).strip()
         if note != button.note:
             old = record.get('note')
@@ -220,6 +239,10 @@ def manage(host, table, records, source, save, reopen, detail, button):
     options.add_widget(action('删除', confirm, COL_DARKRED))
     box.add_widget(action('完成', finish, COL_BTN_OFF))
     button.background_color = hex_rgb('#987024')+(1,)
-    panel.bind(on_dismiss=lambda *_: setattr(button, 'background_color', hex_rgb(BLUE)+(1,)))
+    def closed(*_):
+        field.focus = False
+        button.background_color = hex_rgb(BLUE)+(1,)
+
+    panel.bind(on_dismiss=closed)
     refresh()
     panel.open()

@@ -118,6 +118,13 @@ def _bench_pin_fast_cpus():
     if not _BENCH_PIN_FAST_CORES:
         _status["reason"] = "已关闭"
         return None
+    if platform == "win" and threading.current_thread() is not threading.main_thread():
+        try:
+            from .win_cpu import pin
+            return pin(_status)
+        except Exception as exc:
+            _status["reason"] = type(exc).__name__
+            return None
     if platform != "android":
         _status["reason"] = "非安卓"
         return None
@@ -171,6 +178,10 @@ def _bench_restore_cpu_affinity(previous):
     if not previous:
         return
     try:
+        if platform == "win":
+            from .win_cpu import restore
+            restore(previous, _BENCH_CPU_PIN)
+            return
         os.sched_setaffinity(0, previous)
         _BENCH_CPU_PIN["restored"] = sorted(os.sched_getaffinity(0))
     except Exception as _exc:

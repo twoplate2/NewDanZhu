@@ -23,9 +23,9 @@ def main():
         widget.dispatch('on_release')
         pump()
 
-    assert clip_note('abcdefgh9') == 'abcdefgh'
-    assert clip_note('冷机测试中') == '冷机测试'
-    assert clip_note('AB冷机123') == 'AB冷机12'
+    assert clip_note('abcdefghijk') == 'abcdefghij'
+    assert clip_note('冷机测试中啊') == '冷机测试中'
+    assert clip_note('AB冷机12345') == 'AB冷机1234'
     Window.size = (320, 568)
     for kind in ('bench', 'hp'):
         show = getattr(root, f'_show_{kind}_history')
@@ -48,34 +48,51 @@ def main():
         press(first)
         assert find('上移').disabled
         field = next(w for w in Window.children[0].walk() if isinstance(w, TextInput))
-        field.insert_text('冷机AB123')
-        assert field.text == '冷机AB12', field.text
+        field.focus = True
+        pump()
+        # 两种提交顺序都必须正确。长拼音不占用最终的 10 个字符额度。
+        Window.dispatch('on_textedit', 'lengji')
+        Window.dispatch('on_textedit', 'lengjiceshizhong')
+        assert not root._on_key_down(Window, 32)
+        assert not root._on_key_up(Window, 32)
+        Window.dispatch('on_textinput', '冷机测试中')
+        Window.dispatch('on_textedit', '')
+        pump()
+        assert field.text == '冷机测试中', field.text
+        field.select_all()
+        Window.dispatch('on_textedit', 'lengji')
+        Window.dispatch('on_textedit', '')
+        Window.dispatch('on_textinput', '冷机')
+        Window.dispatch('on_textinput', 'AB12345')
+        pump()
+        assert field.text == '冷机AB1234', field.text
         press('下移')
         press('下移')
         assert find('下移').disabled and popup._history_rows[-1][2] is first
         press('上移')
         press('完成')
-        assert first.text == '冷机AB12' and first.texture_size[0] <= first.width
+        assert not root._editing_note
+        assert first.text == '冷机AB1234' and first.texture_size[0] <= first.width
         assert items[-1]['note'] == first.text
         popup.dismiss(animation=False)
         load()
         items = getattr(root, kind+'_history')
-        items.append(dict(items[0], note='WWWWWWWW'))
+        items.append(dict(items[0], note='WWWWWWWWWW'))
         items[-1].pop('display_order')
         popup = show()
         pump()
-        assert [r[2].text for r in popup._history_rows] == ['WWWWWWWW','更多','冷机AB12','更多']
+        assert [r[2].text for r in popup._history_rows] == ['WWWWWWWWWW','更多','冷机AB1234','更多']
         wide = popup._history_rows[0][2]
         assert wide.texture_size[0] <= wide.width, (wide.texture_size, wide.size)
-        press('冷机AB12')
+        press('冷机AB1234')
         press('删除')
         press('取消')
         assert len(items) == 4
         press('删除')
         press('确认删除')
         assert len(items) == 3
-        assert all(r.get('note') != '冷机AB12' for r in getattr(root, kind+'_history'))
-        press('WWWWWWWW')
+        assert all(r.get('note') != '冷机AB1234' for r in getattr(root, kind+'_history'))
+        press('WWWWWWWWWW')
         field = next(w for w in Window.children[0].walk() if isinstance(w, TextInput))
         field.text = ''
         press('完成')

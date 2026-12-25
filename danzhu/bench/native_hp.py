@@ -7,7 +7,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-ENGINE = 'plinko-f64-v1'
+ENGINE = 'plinko-f64-v2'
+ENGINE_LABELS = {'plinko-f64-v1': 'V1', ENGINE: 'V2'}
+
+
+def engine_label(record):
+    return ENGINE_LABELS.get(record.get('phys_engine') or record.get('engine'), '')
 
 
 def available_workers():
@@ -19,10 +24,12 @@ def available_workers():
 
 def library():
     if sys.platform == 'win32':
-        path = Path(__file__).resolve().parents[2] / 'temp' / 'danzhu_hp.dll'
+        path = Path(__file__).resolve().parents[2] / 'temp' / 'danzhu_hp_v2.dll'
     else:
         path = 'libdanzhu_hp.so'
     lib = ct.CDLL(str(path))
+    if not hasattr(lib, 'hp_engine_version') or lib.hp_engine_version() != 2:
+        raise RuntimeError('物理测试版本不匹配')
     lib.hp_now.restype = ct.c_double
     lib.hp_run.argtypes = [ct.c_double, ct.c_double, ct.POINTER(ct.c_uint64)]
     lib.hp_run.restype = ct.c_int

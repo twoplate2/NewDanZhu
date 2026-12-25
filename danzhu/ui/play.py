@@ -153,6 +153,8 @@ class PlayMixin(object):
         return super().on_touch_down(touch)
 
     def _on_key_down(self, win, key, *rest):
+        if key == 32 and getattr(self, '_editing_note', False):
+            return False  # 空格交给输入法选字
         if getattr(self, '_playtest', None) is not None and self._playtest.active:
             return True
         if key == 32:                     # 空格: 按住蓄力
@@ -165,6 +167,8 @@ class PlayMixin(object):
         return False
 
     def _on_key_up(self, win, key, *rest):
+        if key == 32 and getattr(self, '_editing_note', False):
+            return False
         if key == 32:
             self._act(self.game.space_up)  # 冻结力度 + 50ms 去抖(定时器在 Game 里)
             return True
