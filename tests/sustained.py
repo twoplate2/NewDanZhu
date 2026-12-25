@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from danzhu.bench.sustained import HP_INTERVALS, power_stats, score_seconds, score_windows
+from danzhu.bench.sustained import HP_TIMINGS, power_stats, score_seconds, score_windows
 
 
 def score(values, times=None, probes=()):
@@ -15,20 +15,26 @@ def score(values, times=None, probes=()):
 
 class SustainedTests(unittest.TestCase):
     def test_duration_groups_and_trim(self):
-        self.assertEqual(list(HP_INTERVALS.items()), [(1,2),(3,5),(6,10),(10,15),(18,30),(30,45)])
-        for minutes, step in HP_INTERVALS.items():
+        cases = [(1,2,2,28), (3,5,5,34), (6,5,10,35),
+                 (10,10,20,29), (18,15,30,35), (30,25,50,35)]
+        self.assertEqual(list(HP_TIMINGS), [c[0] for c in cases])
+        for minutes, trim, step, count in cases:
             n = minutes * 60
-            rates = [1]*5 + [100]*(n-10) + [999]*5
+            valid = list(range(100, 100+n-2*trim))
+            rates = [1]*trim + valid + [999999]*trim
             spans = [(i, i+1) for i in range(n)]
-            data = score_seconds(rates, spans, minutes=minutes, trim=5)
-            self.assertEqual(data['score_end_s'], n-5)
-            self.assertEqual(len(data['group_means']), n//step)
-            self.assertLessEqual(len(data['group_means']), 40)
-            self.assertEqual(data['group_means'], [sum(rates[i:i+step])/step for i in range(0,n,step)])
-            for key in ('first', 'last', 'mean', 'min'):
-                self.assertEqual(data[key], 100)
-            self.assertEqual(data['mad'], 0)
-            self.assertIsNone(score_seconds(rates[:-1], spans[:-1], minutes=minutes, trim=5))
+            data = score_seconds(rates, spans, minutes=minutes)
+            for key in ('score', 'group'):
+                self.assertEqual((data[key+'_start_s'], data[key+'_end_s']), (trim, n-trim))
+            self.assertEqual(data['group_measured_s'], [step]*count)
+            groups = [sum(valid[i:i+step])/step for i in range(0,len(valid),step)]
+            self.assertEqual(data['group_means'], groups)
+            self.assertEqual((data['first'], data['last']), (groups[0], groups[-1]))
+            mean = sum(valid)/len(valid)
+            self.assertEqual(data['mean'], mean)
+            self.assertEqual(data['min'], min(valid))
+            self.assertAlmostEqual(data['mad'], 100*sum(abs(v-mean) for v in valid)/sum(valid))
+            self.assertIsNone(score_seconds(rates[:-1], spans[:-1], minutes=minutes))
 
     def test_raw_power_and_charge_guard(self):
         watts = [3.] * 20 + [8.] * 5 + [None, float('nan')]

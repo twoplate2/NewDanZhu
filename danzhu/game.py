@@ -53,7 +53,7 @@ import time
 from collections import deque
 from time import perf_counter_ns
 
-from .bench.sustained import HP_DEFAULT_MINUTES, HP_INTERVALS
+from .bench.sustained import HP_DEFAULT_MINUTES, HP_TIMINGS
 from .audio.synth import SR, pick_peg_variant
 # ⚠️ 中文数字朗读分词**只有一份**, 住在 voice.py —— 这里原来抄了一遍完全相同的实现。
 #    两份纯逻辑各自演化, 表现是「同一个数字在两处读法不同」, 而对账夹具两边都取缺省值时看不出来。
@@ -1597,7 +1597,7 @@ class Game(object):
         return True
 
     def set_hp_minutes(self, minutes):
-        if type(minutes) is not int or minutes not in HP_INTERVALS:
+        if type(minutes) is not int or minutes not in HP_TIMINGS:
             return False
         self.hp_minutes = minutes
         self._save_config()
@@ -1668,7 +1668,7 @@ class Game(object):
                     if isinstance(cfg.get("prefer_fast_cores"), bool):
                         self.prefer_fast_cores = cfg["prefer_fast_cores"]
                     minutes = cfg.get("hp_minutes")
-                    if type(minutes) is int and minutes in HP_INTERVALS:
+                    if type(minutes) is int and minutes in HP_TIMINGS:
                         self.hp_minutes = minutes
                     if (isinstance(cfg.get("fps_cap_setting"), int)
                             and cfg["fps_cap_setting"] in FPS_CAP_OPTIONS):

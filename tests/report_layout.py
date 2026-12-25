@@ -102,7 +102,11 @@ def main():
                 assert cells[1].markup and cells[1].text == (
                     f'[color={GOLD}]{score}[/color]\n[color=#aaaeb5]{mode}[/color]')
                 assert all(len(c._label._cached_lines) <= 2 for c in cells)
+        if kind == '30分钟有效计分':
+            assert '1525→1775秒' in words and '第1725至1775秒平均' in words
+            assert '计分不含首尾各25秒' in words
         if kind == '30分钟详情':
+            assert '计分不含首尾各5秒' in words
             assert '1575→1800秒' in words and '第1750至1795秒平均' in words
         if kind == '时长选择':
             assert '多核高压测试' in words and '测试时长：6分钟' in words
@@ -217,6 +221,9 @@ def main():
                         group_means=[x*500 for x in raw+raw[:5]])
         check('30分钟详情', lambda:root._show_hp_detail(long_run), host, w, h, points+points[:5])
         check('时长选择', lambda:root._show_hp_duration('multi'), host, w, h)
+        trimmed = dict(multi, sec=1800, score_method='seconds_v3', group_start_s=25,
+                       group_end_s=1775, score_start_s=25, score_end_s=1775, group_sec=50)
+        check('30分钟有效计分', lambda:root._show_hp_detail(trimmed), host, w, h, points)
         new_quick = dict(quick, phys_engine=ENGINE, phys_fps=1135796, phys_sample_wall_s=4,
                          flight_physics_ms=15.2, flight_simulations=4990/15.2,
                          phys_fps_runs=[1138184,1133407,1130000,1139900,1137500])
@@ -244,7 +251,7 @@ def main():
             assert count > 1 and cpu.call_count == count
 
         check('轮次设置', root._show_round_settings, host, w, h)
-        print('PASS:', w, h, '13 windows')
+        print('PASS:', w, h, '14 windows')
 
     for width, height in ((320,568),(360,640),(360,780),(540,960)):
         Window.size = (int(dp(width)),int(dp(height)))

@@ -81,10 +81,10 @@ from ..audio.backend import (ARM_LADDER, SND_SLOW_MS, _FRAME_PROBE, _LOAD_BYTES,
 from ..config import (BENCH_BOARD, BENCH_SEED, COL_BALL, COL_BTN, COL_BTN_OFF, COL_DARKRED,
                       COL_DIV, COL_FIRE, COL_SOC, COL_SUB, COL_TEXT, NUM_SLOTS, POWER_GRAIN_K,
                       START_BEADS, VEIL_TITLE_MIN_SEC, _FPS_INFO, hex_rgb)
-from ..bench.sustained import HP_DEFAULT_MINUTES, HP_INTERVALS
+from ..bench.sustained import HP_DEFAULT_MINUTES, HP_TIMINGS
 from ..bench.native_hp import ENGINE, available_workers, benchmark_sustained, is_native_score
 from ..platform.benchcpu import (BENCH_TARGET_LAUNCHES, HP_FREQ_TRIM_SEC, HP_PWR_SKIP_SEC,
-                                 HP_SAMPLE_SEC, HP_SCORE_TRIM_SEC, SOC_SUSTAIN_WALL_SEC,
+                                 HP_SAMPLE_SEC, SOC_SUSTAIN_WALL_SEC,
                                  SOC_SAMPLE_WALL_SEC, SOC_SAMPLE_GAP_SEC, SOC_SAMPLE_RUNS,
                                  quick_benchmark_seconds, _BENCH_AFF, _BENCH_ALLOC,
                                  _BENCH_CPU_PIN, _BENCH_RENDER_FPS, _BENCH_SPEED, _BENCH_TID_PRIO,
@@ -415,7 +415,7 @@ class BenchMixin(object):
                 self._bench_menu_run(partial(self._start_hp_test, mode))
 
         self._show_step_slider(_HP_MODES[mode] + '高压测试', '测试时长：%d 分钟',
-                               tuple(HP_INTERVALS), self.game.hp_minutes, start)
+                               tuple(HP_TIMINGS), self.game.hp_minutes, start)
 
     def _start_hp_test(self, mode="single"):
         if getattr(self, '_playtest', None) is not None:
@@ -562,7 +562,7 @@ class BenchMixin(object):
         self._hp_cpu = list(_cpu or [])
         self._hp_speed = []
         self._hp_score_data = score_seconds(
-            self._hp_fps, self._hp_window_times, minutes=self._hp_minutes, trim=HP_SCORE_TRIM_SEC)
+            self._hp_fps, self._hp_window_times, minutes=self._hp_minutes)
         self._hp_norm = (self._hp_score_data or {}).get('norm', 0)
         _avg_sp = (self._hp_score_data or {}).get('mean')
         self._hp_freq = {"p50": _frq[len(_frq) // 2] if _frq else 0,
@@ -616,7 +616,7 @@ class BenchMixin(object):
         body.meta(d, True)
         duration = d.get('sec')
         groups = d.get('group_means') or []
-        current = d.get('score_method') in ('elapsed_weighted_v1', 'seconds_v2') and groups
+        current = d.get('score_method') in ('elapsed_weighted_v1', 'seconds_v2', 'seconds_v3') and groups
         if current:
             start, end, step = d['score_start_s'], d['score_end_s'], d['group_sec']
         else:
@@ -650,8 +650,8 @@ class BenchMixin(object):
             body.line(score(d.get('first', groups[0])), score(d.get('last', groups[-1])),
                       _change(d.get('decay')), **thirds)
             body.rule()
-            if d.get('score_method') == 'seconds_v2':
-                body.note('测试时长%d分钟，计分不含首尾各5秒。' % (duration // 60))
+            if d.get('score_method') in ('seconds_v2', 'seconds_v3'):
+                body.note('测试时长%d分钟，计分不含首尾各%g秒。' % (duration // 60, start))
             group_start = d.get('group_start_s', start)
             body.line('每%g秒平均成绩（%s）' % (step, score_unit))
             rows = []

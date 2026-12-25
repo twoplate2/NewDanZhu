@@ -40,15 +40,15 @@ def main():
         assert '单核测试' in plain and '线程平均占用率' in plain
         assert '提权' not in plain and '跑分没有固定' not in plain
         assert '逐行向右读' not in plain
-        for start in range(0, 360, 50):
-            assert '%d→%d秒' % (start, min(start+50,360)) in body
-        assert body.count('1200') == 33 and '1311' in body and '1174' in body
+        for start in range(5, 355, 50):
+            assert '%d→%d秒' % (start, start+50) in body
+        assert body.count('1200') == 34 and body.count('1080') == 1
         assert '14217' not in body and '12685' not in body
         click('成绩曲线')
         curve, = [w for w in popup().content.walk() if isinstance(w, SpeedCurve)]
-        assert curve._score_range == (0., 360.)
-        assert curve._v == [1310.85] + [1200.] * 33 + [1140.,1174.25]
-        assert len([e for e in curve.canvas.children if isinstance(e, Ellipse)]) == 36
+        assert curve._score_range == (5., 355.)
+        assert curve._v == [1200.] * 34 + [1080.]
+        assert len([e for e in curve.canvas.children if isinstance(e, Ellipse)]) == 35
         assert not any('原始数据' in getattr(w, 'text', '') for w in popup().content.walk())
         assert popup().top <= Window.height + 1
         click('返回')
@@ -79,7 +79,7 @@ def main():
     root._load_hp_history()
     rec = root.hp_history[-1]
     assert rec['windows'] == values and len(rec['window_times']) == 360
-    assert len(rec['group_means']) == 36 and _hp_score(rec) == 1196571
+    assert len(rec['group_means']) == 35 and _hp_score(rec) == 1196571
     assert rec['freq_series'] == [3200]*359
     root._show_hp_detail(rec)
     pump()
@@ -111,7 +111,7 @@ def main():
         pump()
         check_summary(workers, label)
     # 用完整的逐秒模拟数据检查六档时长的采样边界、记录和曲线。
-    for minutes, interval in B.HP_INTERVALS.items():
+    for minutes, (trim, interval) in B.HP_TIMINGS.items():
         duration = minutes * 60
         root._hp_minutes = minutes
         root._hp_mode = 'multi'
@@ -133,11 +133,14 @@ def main():
             assert abs((right-left)-(duration-2)) < 1e-6, (left, right, duration)
         root._load_hp_history()
         saved = root.hp_history[-1]
+        text = ''.join(getattr(w, 'text', '') for w in popup().content.walk()).replace('\n','')
+        assert f'计分不含首尾各{trim}秒' in text
+        assert f'{duration-trim}秒平均' in text
         assert saved['sec'] == duration and saved['worker_usage'] == 100
-        assert saved['group_sec'] == interval and len(saved['group_means']) == duration//interval
+        assert saved['group_sec'] == interval and len(saved['group_means']) == (duration-2*trim)//interval
         click('成绩曲线')
         curve, = [w for w in popup().content.walk() if isinstance(w, SpeedCurve)]
-        assert curve._score_range == (0, duration)
+        assert curve._score_range == (trim, duration-trim)
         click('返回')
         click('关闭')
         history = root._show_hp_history()
@@ -164,7 +167,7 @@ def main():
     assert '旧版统计' not in legacy_text and '首' in legacy_text and '14217 步/秒' in legacy_text
     assert '成绩曲线' not in legacy_text
     click('关闭')
-    print('PASS: score, 36 plotted points, full raw history, no raw controls, historical detail')
+    print('PASS: score, 35 plotted points, full raw history, no raw controls, historical detail')
 
 
 if __name__ == '__main__':

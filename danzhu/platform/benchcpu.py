@@ -30,7 +30,6 @@ SOC_SAMPLE_GAP_SEC = 5.0
 SOC_SUSTAIN_WALL_SEC = 360.0
 
 # 成绩按实际经过时间统计，保留整场原始窗口。传感器沿用各自的采样范围。
-HP_SCORE_TRIM_SEC = 5.0
 HP_SAMPLE_SEC = 10.0
 
 # 功率曲线**前 5 秒不要**(玩家 2026-09-17): 那一段是 CPU 从 idle 冲到满载的**过渡期**(实测从
