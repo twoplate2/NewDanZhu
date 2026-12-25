@@ -44,7 +44,7 @@ source.include_patterns = fonts/*.otf,voice/*.wav,assets/*.png,assets/sfx/*.wav,
 # ⚠️ **每次提交都要 +1**（玩家 2026-09-19 定的规矩）—— 一次提交一个号，不跳号、不连跳。
 #    上面这段"versionCode 不许联动"说的是 **android.numeric_version 不许动**，
 #    跟这里的字符串递增是两码事：version 纯显示，随便加。
-version = 1.1.7
+version = 1.1.8
 android.numeric_version = 1000000
 
 requirements = python3,kivy==2.3.0,pyjnius
@@ -61,8 +61,7 @@ orientation = portrait, portrait-reverse, landscape, landscape-reverse
 # 与 `p4a/hook.py` 的注入是**同一件事**, 显式写一遍双保险。
 android.manifest.orientation = fullSensor
 
-# 沉浸式(状态栏/导航栏)由 `main.py` 运行时自己藏, 不靠这里。保持 0。
-fullscreen = 0
+fullscreen = 1
 
 android.permissions = VIBRATE
 

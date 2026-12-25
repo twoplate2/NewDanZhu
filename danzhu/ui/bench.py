@@ -98,8 +98,7 @@ from ..platform.boot import _BOOT_LOG, _BOOT_T0, _PROBE_COST, _PROBE_TRACE, _boo
 from ..platform.device import (BUILD_TIME_FMT, _BENCH_FPS_FORCE, _CFG_STAT, _CPUFRQ, _JNI_STAT,
                                _VIB_STAT, _bench_fps_force_now, _bench_fps_lock_off,
                                _bench_fps_lock_on, _cpu_split, _cpufreq_start, _cpufreq_stop,
-                               _fps_user_cap, _screen_hz, _set_keep_awake, _set_orient_lock,
-                               _set_system_ui)
+                               _fps_user_cap, _screen_hz, _set_keep_awake, _set_orient_lock)
 
 # ⚠️ 下面这几个是**本文件自己的**跑分标定/账本 —— 老版在 main.py 模块级, 但读者只有跑分:
 #    `JANK_RATE` / `SLOW_RATE` 只被 `_bench_collect_diag` / `_bench_frame_log` /
@@ -238,18 +237,13 @@ class BenchMixin(object):
     def _show_bench_dim(self):
         self._bench_dim_shown = True
         # ⚠️ **黑屏期间锁死屏幕方向**: 否则很容易出问题 —— 会出现非黑屏画面, 甚至有原有的
-        #    弹珠屏幕。放在最前面: 后面那几步(重排矩形/切系统栏)都依赖"方向不会在它们之间变"。
+        #    弹珠屏幕。放在最前面: 后面那几步(重排矩形/设置常亮)都依赖"方向不会在它们之间变"。
         _set_orient_lock(True)
         # ⚠️ 0.72 → **1.0**(玩家定稿): 原来 0.72 是为了"盖住但还看得见板面", 现在要的是
         #    **纯黑** —— 跑分期间没什么可看的, 少画就是少抢 CPU。
         self._bench_dim_col.rgba = (0.05, 0.06, 0.09, 1.0)
         self._relayout_bench_dim()
-        # ⚠️⚠️ **黑屏期间切"真全屏"**(波 1 物理演算与波 2 CPU高压**共用这一对** —— 两波都是
-        #    先 `_show_bench_dim()` 再跑, 所以"都算"是自动满足的, 不用各写一份)。
-        #    ⚠️ 放在 `_relayout_bench_dim()` **之后**: 切档会让窗口 inset 变一次(重新布局),
-        #       先让黑屏铺满再切, 那一瞬间的重排就落在黑屏底下、看不见。
-        _set_system_ui(True)
-        # ⚠️ 同一对开关的**另一半**: 跑分期间**不让屏幕息屏**。屏幕一灭会让安卓暂停游戏、
+        # ⚠️ 跑分期间**不让屏幕息屏**。屏幕一灭会让安卓暂停游戏、
         #    冻结 Clock, 6 分钟的高压测试会被打断、成绩直接失真 ⇒ 这是**正确性**问题。
         _set_keep_awake(True)
 
@@ -297,9 +291,6 @@ class BenchMixin(object):
         _set_orient_lock(False)      # 与 `_show_bench_dim` 那一对, 见那边的说明
         self._bench_dim_col.rgba = (0, 0, 0, 0)
         self._bench_dim_rect.size = (0, 0)
-        # ⚠️ **黑屏撤掉 ⇒ 系统栏切回"非沉浸"**。必须**主动切**: 这一档是"系统默认值",
-        #    不主动清标志就会一直全屏着(黑屏没了、屏还是全屏的)。
-        _set_system_ui(False)
         # ⚠️ 跑分一结束就把"常亮"还回去 —— 别忘了这一半, 否则跑完一次之后**屏幕永远不灭**。
         _set_keep_awake(False)
         # ⚠️ 白字必须一起撤 —— 否则跑分结束后那行字会**留在黑屏位置**(黑屏没了、字还在)。
@@ -1871,6 +1862,7 @@ class BenchMixin(object):
         self._render_pct = {}
         if len(flips) >= 2:
             gaps = [flips[i + 1] - flips[i] for i in range(len(flips) - 1)]
+            self._curve_record = None
             self._render_gaps_ms = [gap * 1000.0 for gap in gaps]
             s = sorted(gaps)
             # 真平均 = 总帧数 / 总耗时；旧版误把中位数标成“平均”，外部工具无法对照。
@@ -2453,6 +2445,7 @@ class BenchMixin(object):
             "version": _app_version(),
             "device": dev,
         }
+        self._curve_record = _rec
         self.bench_history.append(_rec)
         if len(self.bench_history) > 100:
             self.bench_history.pop(0)
@@ -4241,7 +4234,7 @@ class BenchMixin(object):
             return ''
 
     def _show_history_table(self, title, headers, records, values, detail, clear, footnote, empty_text,
-                            *, primary=1, secondary_color=None, weights=(94., 104., 132., 64.)):
+                            *, primary=1, secondary_color=None, management=None, weights=(94., 104., 132., 64.)):
         """三种历史共用表格。优先同一行显示，窄屏按日期和成对数值的边界换行。"""
         content=BoxLayout(orientation="vertical",padding=dp(12),spacing=dp(8))
         heading=BoxLayout(size_hint=(None,None),spacing=dp(4))
@@ -4255,6 +4248,16 @@ class BenchMixin(object):
         inner=BoxLayout(orientation="vertical",size_hint_y=None,spacing=dp(4))
         inner.bind(minimum_height=inner.setter("height"))
         data_rows=[]
+        cell_type = Label
+        if management:
+            from .history import DetailCell, NoteButton, manage
+            cell_type = DetailCell
+            records.sort(key=lambda item: item.get('display_order', -1))
+            weights = (*weights[:3], 88.)
+
+            def open_manager(button):
+                manage(self, popup, records, *management, detail, button)
+
         if records:
             content.add_widget(heading)
             for record in records:
@@ -4264,16 +4267,22 @@ class BenchMixin(object):
                     tint = COL_TEXT if column == 0 else GOLD if column == primary else MINT
                     if secondary_color and column == 2:
                         tint = COL_TEXT
-                    label=Label(text=text,halign="center",valign="middle",
+                    label=cell_type(text=text,halign="center",valign="middle",
                                 color=hex_rgb(tint)+(1,),size_hint_x=None)
                     label._history_text=text
                     if column == primary and secondary_color:
                         label.markup = True
                         label.color = (1, 1, 1, 1)
+                    if management:
+                        label.bind(on_release=lambda _b, record=record: detail(record))
                     row.add_widget(label);labels.append(label)
-                button=Button(text="详情",bold=True,background_normal="",size_hint_x=None,
-                              background_color=hex_rgb('#335985')+(1,))
-                button.bind(on_release=lambda _b,record=record:detail(record))
+                if management:
+                    button = NoteButton(record)
+                    button.bind(on_release=open_manager)
+                else:
+                    button=Button(text="详情",bold=True,background_normal="",size_hint_x=None,
+                                  background_color=hex_rgb('#335985')+(1,))
+                    button.bind(on_release=lambda _b,record=record:detail(record))
                 row.add_widget(button);inner.add_widget(row)
                 data_rows.append((row,labels,button))
             scroll.add_widget(inner);content.add_widget(scroll)
@@ -4298,6 +4307,7 @@ class BenchMixin(object):
         content.add_widget(actions)
         popup=RotPopup(title=title,title_align="center",title_color=hex_rgb(COL_BALL)+(1,),
                        content=content,size_hint=(None,None),auto_dismiss=True,separator_height=0)
+        popup.primary = primary
         popup._history_headers=heads
         popup._history_rows=data_rows
         popup._history_scroll=scroll if records else None
@@ -4373,7 +4383,10 @@ class BenchMixin(object):
                         label.texture_update()
                         row_height = max(row_height, label.texture_size[1])
                     button.width = columns[3]
-                    button.font_size = font
+                    if management:
+                        button.caption(font)
+                    else:
+                        button.font_size = font
                 for row, _, _ in data_rows:
                     row.height = row_height
                 fixed = dp(24)+content.spacing*2+heading.height+actions.height
@@ -4422,7 +4435,8 @@ class BenchMixin(object):
             records,cells,self._show_hp_detail,self._clear_hp_history,
             "平均差系数 = 平均差 ÷ 平均值，越小越稳。",
             "暂无高压测试记录\n\n在性能测试菜单中选择「单核」「双核」或「多核」",
-            secondary_color=_HP_LABEL_COLOR)
+            secondary_color=_HP_LABEL_COLOR,
+            management=(self.hp_history, self._save_hp_history, self._show_hp_history))
 
     def _clear_hp_history(self):
         """清空「高压测试历史」——**不可逆, 所以必须先过一道确认**。
@@ -4794,14 +4808,9 @@ class BenchMixin(object):
         content.add_widget(body)
         # ⚠️ **不存任何逐帧数据**(省掉 100 条 × 数千个数): 原始采样 `_render_gaps_ms` 就在
         #    内存里, 只有它还在、而且这条记录就是**刚跑的那一次**时才给按钮。
-        #    ⚠️ 判据是 `r is self.bench_history[-1]` **且** `_render_gaps_ms` 非空:
-        #       重启后最新那条是上一局的记录, 而内存里已经没有逐帧数据
-        #       ⇒ **不给按钮**(给一个点开是**空图**的按钮, 比没按钮更糟)。
-        #    ⚠️ 这条路上 `_show_fps_curve()` **带默认参数**调——它读的就是内存里那一轮,
-        #       而那一轮正好就是这条记录 ⇒ 「保存日志」也是**对的**那一轮, 不用屏。
         _btns = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
         _live_gaps = list(getattr(self, '_render_gaps_ms', None) or [])
-        if _live_gaps and self.bench_history and (r is self.bench_history[-1]):
+        if _live_gaps and r is getattr(self, '_curve_record', None):
             curve_btn = Button(text='帧率曲线', font_size='16sp', bold=True,
                                background_normal='', background_color=hex_rgb(COL_BTN) + (1,))
             curve_btn.bind(on_release=lambda *_: self._show_fps_curve())
@@ -4832,7 +4841,8 @@ class BenchMixin(object):
             "快速测试历史", _HIST_COLS, records, cells, self._show_bench_detail, self._clear_bench_history,
             "平均差系数 = 平均差 ÷ 平均值，越小越稳。",
             "暂无快速测试记录\n\n在性能测试菜单中选择「开始快速测试」", primary=2,
-            secondary_color=COL_TEXT, weights=(86., 104., 140., 64.))
+            secondary_color=COL_TEXT, weights=(86., 104., 140., 64.),
+            management=(self.bench_history, self._save_bench_history, self._show_bench_history))
 
     def _clear_bench_history(self):
         """清空「快速测试历史」——**不可逆, 所以必须先过一道确认**。
@@ -4927,12 +4937,8 @@ class BenchMixin(object):
             pass
 
     def _save_bench_history(self):
-        try:
-            records = self.bench_history[-100:]
-            with open(self._bench_history_path(), "w") as f:
-                json.dump(records, f)
-        except Exception:
-            pass
+        from .history import save_records
+        return save_records(self._bench_history_path(), self.bench_history)
 
     # ---- 高压测试的独立历史 ----
     # ⚠️ 与性能测试历史**同一套存取路子**(同目录、同 JSON 套路), 只是另一个文件。
@@ -4958,9 +4964,5 @@ class BenchMixin(object):
             pass
 
     def _save_hp_history(self):
-        try:
-            records = self.hp_history[-100:]
-            with open(self._hp_history_path(), "w") as f:
-                json.dump(records, f)
-        except Exception:
-            pass
+        from .history import save_records
+        return save_records(self._hp_history_path(), self.hp_history)

@@ -23,7 +23,7 @@ from ..config import COL_BG, hex_rgb
 from ..platform.boot import _boot_log
 from ..platform.device import (platform, _apply_fps_cap, cancel_display_check, _cfg_warm, _device_is_wide,
                                _guard_immersive_now, _guard_orient_now, _guard_post,
-                               _guard_warm, _JNI_STAT, _SYSUI_MODE, _WAKE_MODE)
+                               _guard_warm, _JNI_STAT, _WAKE_MODE)
 from .root import RootWidget
 from .veil import _LoadVeil
 from .widgets import LandLayer
@@ -99,8 +99,8 @@ class PlinkoApp(App):
             Clock.schedule_once(lambda *_: self._apply_orientation(), 1.0)
             Clock.schedule_interval(self._orient_guard, 0.7)
             # 全屏沉浸: buildozer fullscreen=1 之外的运行时双保险。弹窗/切后台回前台后系统栏
-            # 会复活, 与方向守卫同节奏持续重申(幂等)。
-            Clock.schedule_once(lambda *_: self._enter_immersive(), 1.0)
+            # 可能重新出现，在第一帧和后续定时回调中重申全屏。
+            Clock.schedule_once(lambda *_: self._enter_immersive(), 0)
             # ⚠️ **周期 2.5s, 不是 0.7s**: 这条的 `setSystemUiVisibility` 跑在 **Java UI 线程**,
             #    每 0.7 秒让窗口重算一次 inset + 走一趟 SurfaceFlinger。敢拉长是因为:
             #    ① 回前台有 `on_resume()` 兜; ② 转屏有 `_frame` 的窗口尺寸轮询立即重申;
@@ -196,23 +196,13 @@ class PlinkoApp(App):
                         # ⚠️ `_t0` **必须打在两次 `autoclass` 之后**: 打在它们之前, 量到的就是
                         #    pyjnius 自己的查表开销(毫秒级), 不是 `setSystemUiVisibility` 的代价。
                         _t0 = time.perf_counter()
-                        # ⚠️⚠️ **按当前档位选标志位**(玩家 2026-09-16 要的"两档"):
-                        #    非沉浸 ⇒ **0**(一个标志都不设 = 系统栏全在);
-                        #    真全屏 ⇒ 那 6 位。两档只在这一处区分, 别在别处再抄一份。
-                        #    `FULLSCREEN`/`LAYOUT_FULLSCREEN` 管顶部状态栏,
-                        #    `HIDE_NAVIGATION`/`LAYOUT_HIDE_NAVIGATION` 管底部导航栏。
-                        if _SYSUI_MODE[0]:
-                            act.getWindow().getDecorView().setSystemUiVisibility(
-                                View.SYSTEM_UI_FLAG_FULLSCREEN
-                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
-                        else:
-                            # 0 = 清掉全部标志 ⇒ 状态栏与导航栏都恢复默认(可见)。
-                            # ⚠️ 这一句是**必须的**: 从真全屏切回来时不主动清就会一直全屏。
-                            act.getWindow().getDecorView().setSystemUiVisibility(0)
+                        act.getWindow().getDecorView().setSystemUiVisibility(
+                            View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE)
                         # ---- 防息屏(跑分期间) ------------------------------------------
                         # ⚠️ 用**窗口标志 `FLAG_KEEP_SCREEN_ON`**(不是 WakeLock):
                         #    · **不需要任何权限**(WakeLock 要 `WAKE_LOCK`, 本工程没声明);
@@ -250,20 +240,12 @@ class PlinkoApp(App):
 
     @staticmethod
     def _enter_immersive(*_):
-        """**按当前档位重申系统栏**(每 2.5 秒的周期重申走这条路)。
-
-        两档由 `_SYSUI_MODE` 决定: 非沉浸(默认, 玩游戏时) —— 状态栏 + 导航栏**都在**;
-        真全屏(跑分黑屏期间) —— 两栏都藏。
-        ⚠️ 名字里的 "immersive" 是**历史名**, 现在它只是"重申一次当前档位", 两档共用。
-           **要改档位请用 `_set_system_ui()`**, 别在这里改常量。
-        ⚠️ **非沉浸档直接 return**: 那一档"该有的样子"就是系统默认值, 没有任何东西需要重申。
+        """重申沉浸式全屏(每 2.5 秒的周期重申走这条路)。
         ⚠️ 形参 `*_` 必须保留: schedule_interval 回调会塞 dt 进来, 零参签名在真机上
            启动 0.7s 即 TypeError 闪退(桌面测试测不出)。
         ⚠️ 必须 runOnUiThread: 线程不对时静默失败。
         """
         if platform != "android":
-            return
-        if not _SYSUI_MODE[0]:
             return
         import time as _t
         _t0 = _t.perf_counter()
