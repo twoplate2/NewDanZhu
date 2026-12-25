@@ -47,7 +47,6 @@ from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
-from kivy.uix.scrollview import ScrollView
 from kivy.utils import platform
 
 from ..config import (COL_BALL, COL_BTN, COL_BTN_OFF, COL_DARKRED, COL_DIV,
@@ -64,7 +63,7 @@ from ..platform.device import _apply_fps_cap, check_refresh_on_charge, _vibrate,
 from ..bench.low_runtime import ACTIVE
 from .text import (_FRAME_CALLS, _FRAME_END, _FRAME_SELF, _SINCE_LAUNCH,
                    _TEXUPD_ACTIVE, _set_label_text)
-from .widgets import _land_layer
+from .widgets import PixelScrollView, _land_layer
 from .reports import fit_phrases, style_popup, GOLD
 
 
@@ -853,7 +852,7 @@ class PlayMixin(object):
             _r.bind(width=lambda w, *_: setattr(w, "text_size", (w.width, None)))
             inner.add_widget(_r)
         self._fit_uniform(_rows, sp(15))     # 绝对字号, 必须过 sp()
-        scroll = ScrollView(size_hint=(1, 1), bar_width=dp(6))
+        scroll = PixelScrollView(size_hint=(1, 1), bar_width=dp(6))
         scroll.add_widget(inner)
         content.add_widget(scroll)
 

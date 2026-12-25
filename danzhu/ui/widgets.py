@@ -24,6 +24,7 @@ from kivy.properties import BooleanProperty, NumericProperty, StringProperty
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
+from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
 from kivy.utils import platform
 
@@ -159,6 +160,24 @@ def _apply_popup_refresh(delayed):
 
 
 _POPUP_REFRESH_BURST = RefreshBurst(_apply_popup_refresh, Clock.schedule_once, time.perf_counter)
+
+
+class PixelScrollView(ScrollView):
+    """保留滚动距离与惯性精度，只对齐内容最终绘制位置。"""
+
+    def update_from_scroll(self, *args):
+        super().update_from_scroll(*args)
+        # Label 在容器内已取整，但 ScrollView 之后还会平移整张画布。
+        # 横屏绕窗口中心旋转时，宽高奇偶不同还会引入半像素。
+        x, y = self.g_translate.xy
+        layer = _land_layer()
+        rotated = layer is not None and layer.angle
+        if rotated:
+            x, y = layer._to_win(x, y)
+        x, y = math.floor(x + .5), math.floor(y + .5)
+        if rotated:
+            x, y = layer._to_eq(x, y)
+        self.g_translate.xy = x, y
 
 
 class RotPopup(Popup):

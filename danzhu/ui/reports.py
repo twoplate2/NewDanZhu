@@ -9,10 +9,10 @@ from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
-from kivy.uix.scrollview import ScrollView
 
 from ..config import COL_BALL, COL_TEXT, hex_rgb
 from .text import fit_font_size, text_px
+from .widgets import PixelScrollView
 
 GOLD = COL_BALL
 MINT = '#83dfcd'
@@ -159,7 +159,7 @@ def divider(widget, *, above=False):
     update()
 
 
-class Results(ScrollView):
+class Results(PixelScrollView):
     """原字号排版。正文超高时滚动，标题与底部操作始终可见。"""
     def __init__(self, size=14):
         super().__init__(do_scroll_x=False, bar_width=dp(3), always_overscroll=False,

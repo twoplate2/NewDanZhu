@@ -48,7 +48,6 @@ from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
-from kivy.uix.scrollview import ScrollView
 from kivy.utils import platform
 
 # ⚠️ 帧计数器/字体账本那几个(**名字里的下划线是老的**, 新架构沿用同一批名字, 见各模块抬头):
@@ -63,7 +62,7 @@ from .text import (_COLD_FS, _FIT_HIST, _FRAME_BRK, _FRAME_CALLS, _FRAME_FIT, _F
                    _hp_score, _set_label_text,
                    COLD_FS_MIN_MS, fit_font_size, text_px)
 from .veil import _LoadVeil
-from .widgets import (FpsCurve, RotPopup, SpeedCurve, STAGE_ORDER, _app_version,
+from .widgets import (FpsCurve, PixelScrollView, RotPopup, SpeedCurve, STAGE_ORDER, _app_version,
                       _bench_result_title, _med5, _soc_result_title,
                       _startup_title)
 # ⚠️⚠️ `_FONT_WARM_HUD` / `_FONT_WARM_SIZES` **必须走模块属性读**(`winfx.xxx`), 不能
@@ -3967,7 +3966,7 @@ class BenchMixin(object):
                                      color=hex_rgb(COL_TEXT) + (1,),
                                      size_hint_y=None, height=max(dp(26), sp(30))), 19)
         content.add_widget(title)
-        sv = ScrollView(size_hint=(1, None), height=dp(292), do_scroll_y=False,
+        sv = PixelScrollView(size_hint=(1, None), height=dp(292), do_scroll_y=False,
                         bar_width=dp(5))
         sv.add_widget(FpsCurve(gaps, cap_fps=getattr(curve, "_cap", 120.0),
                                tags=list(getattr(curve, "_tags", []) or []),
@@ -4286,7 +4285,7 @@ class BenchMixin(object):
                         bold=True,color=hex_rgb(MUTED)+(1,),size_hint_x=None)
             label.bind(size=lambda w,*_:setattr(w,"text_size",(w.width,None)))
             heading.add_widget(label);heads.append(label)
-        scroll=ScrollView(size_hint=(1,None),do_scroll_x=False,bar_width=dp(3))
+        scroll=PixelScrollView(size_hint=(1,None),do_scroll_x=False,bar_width=dp(3))
         inner=BoxLayout(orientation="vertical",size_hint_y=None,spacing=dp(4))
         inner.bind(minimum_height=inner.setter("height"))
         data_rows=[]

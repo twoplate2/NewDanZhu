@@ -11,6 +11,7 @@ def main():
     from kivy.core.window import Window
     from kivy.metrics import dp, sp
     from kivy.uix.label import Label
+    from kivy.uix.scrollview import ScrollView
     from danzhu.ui.reports import Results, GOLD, MINT, CORAL, MUTED, CPU_BAND, RENDER_BAND
     from danzhu.ui.widgets import LandLayer, RotPopup
     from danzhu.config import hex_rgb
@@ -63,6 +64,11 @@ def main():
         pump()
         popup, = [p for p in host.children if isinstance(p, RotPopup) and p._is_open]
         assert popup.width <= w+1 and popup.height <= h+1, (kind, popup.size)
+        for scroll in (w for w in popup.content.walk() if isinstance(w, ScrollView)):
+            pos = scroll.g_translate.xy
+            if isinstance(host, LandLayer):
+                pos = host._to_win(*pos)
+            assert all(v == round(v) for v in pos), (kind, pos)
         labels = [l for l in popup.content.walk() if isinstance(l, Label) and l.text]
         for label in labels:
             label.texture_update()
