@@ -1,4 +1,5 @@
 """实际点击两种历史的控件，检查备注、顺序和单条删除。"""
+from unittest.mock import patch
 from bench_smoke import _boot
 
 
@@ -35,7 +36,6 @@ def main():
                  for _ in range(3)]
         setattr(root, kind+'_history', items)
         assert save()
-        from unittest.mock import patch
         with patch.object(root, f'_show_{kind}_detail') as detail:
             popup = show()
             pump()
@@ -47,6 +47,14 @@ def main():
             assert detail.call_count == 2 and detail.call_args.args[0] is items[-1]
         press(first)
         assert find('上移').disabled
+        assert find('删除').y > find('下移').top
+        assert find('删除').center_x > find('记录管理').center_x
+        assert find('详情').y == find('完成').y
+        assert find('完成').top < find('下移').y
+        from kivy.uix.label import Label
+        summary = next(w.text for w in Window.children[0].walk()
+                       if isinstance(w, Label) and '12-19' in w.text)
+        assert '%' not in summary and 'V2' not in summary
         field = next(w for w in Window.children[0].walk() if isinstance(w, TextInput))
         field.focus = True
         pump()
@@ -94,8 +102,24 @@ def main():
         assert all(r.get('note') != '冷机AB1234' for r in getattr(root, kind+'_history'))
         press('WWWWWWWWWW')
         field = next(w for w in Window.children[0].walk() if isinstance(w, TextInput))
+        field.text = '自动保存'
+        panel = Window.children[0]
+        with patch('danzhu.ui.history.save_records', return_value=False):
+            panel._handle_keyboard(Window, 27)
+            pump()
+            assert panel._is_open and items[-1]['note'] == 'WWWWWWWWWW'
+        panel._handle_keyboard(Window, 27)
+        pump()
+        assert items[-1]['note'] == '自动保存'
+        press('自动保存')
+        field = next(w for w in Window.children[0].walk() if isinstance(w, TextInput))
         field.text = ''
-        press('完成')
+        from kivy.tests.common import UnitTestTouch
+        outside = UnitTestTouch(1, 1)
+        panel = Window.children[0]
+        panel.on_touch_down(outside)
+        panel.on_touch_up(outside)
+        pump()
         assert not items[-1].get('note')
         for _ in range(3):
             press('更多')

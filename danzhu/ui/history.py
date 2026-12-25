@@ -10,6 +10,7 @@ from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
+from kivy.uix.widget import Widget
 from kivy.uix.textinput import TextInput
 
 from ..config import COL_BALL, COL_BTN_OFF, COL_DARKRED, hex_rgb
@@ -110,18 +111,36 @@ def action(text, callback, color=BLUE):
     return button
 
 
+class RecordPanel(RotPopup):
+    """所有退出方式在弹窗计数减少前尝试保存，失败时保留输入。"""
+    save_note = None
+
+    def dismiss(self, *args, **kwargs):
+        if self.save_note and not self.save_note():
+            return False
+        super().dismiss(*args, **kwargs)
+        return True
+
+
 def manage(host, table, records, source, save, reopen, detail, button):
     rows = table._history_rows
     index = next(i for i, row in enumerate(rows) if row[2] is button)
     row, labels, _ = rows[index]
     record = records[index]
-    summary = '  '.join(' '.join(labels[i]._history_text.split())
-                        for i in (0, table.primary))
+    stamp = ' '.join(labels[0]._history_text.split())
+    score, _, extra = labels[table.primary]._history_text.partition('\n')
+    mode = '  ' + extra if table.primary == 1 and extra else ''
+    summary = f'{stamp}  {score}{mode}'
     vw, vh = host._veq()
-    box = BoxLayout(orientation='vertical', spacing=dp(7), padding=dp(10))
-    panel = RotPopup(title='记录管理', title_align='center', title_color=hex_rgb(COL_BALL)+(1,),
-                     content=box, size_hint=(None, None), width=min(vw*.94, dp(400)),
-                     height=min(vh*.94, dp(365)), separator_height=0)
+    box = BoxLayout(orientation='vertical', spacing=dp(7), padding=(dp(10), 0, dp(10), dp(10)))
+    panel = RecordPanel(title='', title_size=0, content=box, size_hint=(None, None),
+                        width=min(vw*.94, dp(400)), height=min(vh*.94, dp(330)),
+                        separator_height=0)
+    toolbar = BoxLayout(size_hint_y=None, height=dp(42))
+    toolbar.add_widget(Widget(size_hint_x=None, width=dp(68)))
+    toolbar.add_widget(Label(text='记录管理', bold=True, font_size=sp(18),
+                             color=hex_rgb(COL_BALL)+(1,)))
+    box.add_widget(toolbar)
     header = Label(font_size=sp(14))
     box.add_widget(header)
     box.add_widget(Label(text='备注（最多5个汉字或10个字母）', font_size=sp(14)))
@@ -175,7 +194,7 @@ def manage(host, table, records, source, save, reopen, detail, button):
         refresh()
         Clock.schedule_once(lambda dt: table._history_scroll.scroll_to(row, animate=False), 0)
 
-    def finish(*_, show=False):
+    def save_note():
         field.clear_preedit()
         note = clip_note(field.text).strip()
         if note != button.note:
@@ -190,12 +209,15 @@ def manage(host, table, records, source, save, reopen, detail, button):
                 else:
                     record['note'] = old
                 header.text = '保存失败，请重试'
-                return
+                return False
             button.note = note
             button.caption(labels[0].font_size)
-        field.focus = False
-        panel.dismiss()
-        if show:
+        return True
+
+    panel.save_note = save_note
+
+    def show_detail(*_):
+        if panel.dismiss():
             detail(record)
 
     def confirm(*_):
@@ -219,6 +241,7 @@ def manage(host, table, records, source, save, reopen, detail, button):
                 message.text = '保存失败，请重试'
                 btn.disabled = False
                 return
+            panel.save_note = None  # 已删除的记录不再保存备注
             dialog.dismiss()
             panel.dismiss()
             table.dismiss(animation=False)
@@ -235,9 +258,13 @@ def manage(host, table, records, source, save, reopen, detail, button):
     down = action('下移', lambda *_: move(1))
     moves.add_widget(up)
     moves.add_widget(down)
-    options.add_widget(action('详情', lambda *_: finish(show=True)))
-    options.add_widget(action('删除', confirm, COL_DARKRED))
-    box.add_widget(action('完成', finish, COL_BTN_OFF))
+    options.add_widget(action('详情', show_detail, COL_BTN_OFF))
+    options.add_widget(action('完成', panel.dismiss, '#3563d1'))
+    delete_button = action('删除', confirm, COL_DARKRED)
+    delete_button.size_hint_x = None
+    delete_button.width = dp(68)
+    delete_button.font_size = sp(14)
+    toolbar.add_widget(delete_button)
     button.background_color = hex_rgb('#987024')+(1,)
     def closed(*_):
         field.focus = False
