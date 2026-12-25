@@ -81,7 +81,7 @@ from ..audio.backend import (ARM_LADDER, SND_SLOW_MS, _FRAME_PROBE, _LOAD_BYTES,
 from ..config import (BENCH_BOARD, BENCH_SEED, COL_BALL, COL_BTN, COL_BTN_OFF, COL_DARKRED,
                       COL_DIV, COL_FIRE, COL_SOC, COL_SUB, COL_TEXT, NUM_SLOTS, POWER_GRAIN_K,
                       START_BEADS, VEIL_TITLE_MIN_SEC, _FPS_INFO, hex_rgb)
-from ..bench.native_hp import ENGINE, available_workers, benchmark_sustained, engine_label
+from ..bench.native_hp import ENGINE, available_workers, benchmark_sustained, is_native_score
 from ..platform.benchcpu import (BENCH_TARGET_LAUNCHES, HP_FREQ_TRIM_SEC, HP_PWR_SKIP_SEC,
                                  HP_SAMPLE_SEC, HP_SCORE_TRIM_SEC, SOC_SUSTAIN_WALL_SEC,
                                  SOC_SAMPLE_WALL_SEC, SOC_SAMPLE_GAP_SEC, SOC_SAMPLE_RUNS,
@@ -196,7 +196,7 @@ def _android_context(abis, fingerprint, hardware):
 def _score_value(record, rate):
     if rate is None:
         return None
-    if engine_label(record):
+    if is_native_score(record):
         return float(rate) / _STEPS_PER_POINT
     return rate
 
@@ -209,9 +209,8 @@ def _score_text(record, rate):
 def _history_score(record, rate):
     if rate is None:
         return '—'
-    version = engine_label(record)
-    value = _score_text(record, rate)
-    return f'{version} {value} 分' if version else f'{value} 步/秒'
+    unit = '分' if is_native_score(record) else '步/秒'
+    return _score_text(record, rate) + ' ' + unit
 
 
 def _bench_menu_desc():
@@ -595,12 +594,8 @@ class BenchMixin(object):
             body.note(getattr(self, '_hp_error', None) or '有效时段采样不足，本次未计分。', CORAL)
             return body
         d = record
-        version = engine_label(d)
-        if version:
-            device = (str(d.get('device') or '') + '  ' + version).strip()
-            body.meta(dict(d, device=device), True)
-        else:
-            body.meta(d, True)
+        native = is_native_score(d)
+        body.meta(d, True)
         duration = d.get('sec')
         groups = d.get('group_means') or []
         current = d.get('score_method') == 'elapsed_weighted_v1' and groups
@@ -608,12 +603,11 @@ class BenchMixin(object):
             start, end, step = d['score_start_s'], d['score_end_s'], d['group_sec']
         else:
             body.line('连续高压测试 %g 秒' % duration if duration else '首末单次采样')
-        average = d['mean'] if engine_label(d) and 'mean' in d else _hp_score(d)
+        average = d['mean'] if native and 'mean' in d else _hp_score(d)
         mad = d.get('mad')
         if mad is None and not d.get('score_method'):
             mad = _mad_coef([int(x) for x in d.get('windows') or [] if x > 0])
 
-        native = bool(version)
         score_unit = '分' if native else '步/秒'
 
         def score(value):
@@ -3781,7 +3775,7 @@ class BenchMixin(object):
                 _g(_r, "flight_ms"), _g(_r, "margin"),
                 _g(_r, "battery_start_c"), _g(_r, "battery_end_c"),
                 _d.get("screen_hz", ""), _d.get("clock_maxfps", ""), _d.get("vsync", ""), _r.get("phys_engine", "旧版"),
-                _score_text(_r, _r.get("phys_fps")) if engine_label(_r) else "",
+                _score_text(_r, _r.get("phys_fps")) if is_native_score(_r) else "",
                 _g(_r, "flight_physics_ms"), _g(_r, "flight_simulations"))))
         _lines.append("# ----- 以下每行是一条记录的完整 JSON（已去掉 diag）-----")
         for _i, _r in enumerate(_rev, 1):
@@ -4448,7 +4442,7 @@ class BenchMixin(object):
     def _show_hp_history(self):
         records=list(reversed(self.hp_history[-100:]))
         def cells(record):
-            average = record.get("mean") if engine_label(record) else _hp_score(record)
+            average = record.get("mean") if is_native_score(record) else _hp_score(record)
             mad = record.get("mad")
             mode = _HP_MODES.get(record.get('mode'), '单核')
             return (_hist_stamp(record.get("time")), _history_score(record, average)+"\n"+mode,
@@ -4509,7 +4503,7 @@ class BenchMixin(object):
 
     def _show_score_curve(self, record):
         """结果和历史都只绘制分组均值；原始窗口仅用于留档。"""
-        native = engine_label(record)
+        native = is_native_score(record)
         return self._show_hp_curve([_score_value(record, v) for v in record['group_means']],
                                    unit='分' if native else '步/秒',
                                    flat_min_range=SpeedCurve.Y_FLAT_MIN_RANGE / _STEPS_PER_POINT if native else None,
@@ -4766,9 +4760,7 @@ class BenchMixin(object):
         body.rule()
         estimate = d.get('phys_estimate_s')
         title = '单核弹珠物理测试' if d.get('phys_engine') else '单核浮点测试'
-        native = engine_label(d)
-        if native:
-            title += ' ' + native
+        native = is_native_score(d)
         body.line((' 第二阶段  ' + title, AMBER), '约 %g 秒 ' % estimate if estimate else '', bg=CPU_BAND, **phase)
         score, mad = d.get('phys_fps'), d.get('phys_mad')
         runs = [_score_text(d, v) if native else str(int(v)) for v in (d.get('phys_fps_runs') or [])]

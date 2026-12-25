@@ -90,9 +90,9 @@ def main():
         if kind in ('快速测试历史', '高压测试历史', '快速测试详情', '高压测试详情'):
             assert '旧版' not in words and '新版' not in words
         if kind == '高压测试历史':
-            expected = [('12-19 00:16', 'V2 13896 分', '多核'),
-                        ('12-15 01:33', 'V2 2200 分', '双核'),
-                        ('12-15 01:33', 'V1 1136 分', '单核'),
+            expected = [('12-19 00:16', '13896 分', '多核'),
+                        ('12-15 01:33', '2200 分', '双核'),
+                        ('12-15 01:33', '1136 分', '单核'),
                         ('12-15 01:33', '12017 步/秒', '单核')]
             assert len(popup._history_rows) == len(expected)
             for (_, cells, _), (stamp, score, mode) in zip(popup._history_rows, expected):
@@ -105,7 +105,7 @@ def main():
             assert '轮间休息' not in words and '帧率单位' not in words
             assert '13106步/秒' in words
             _, cells, detail = popup._history_rows[0]
-            assert [cell._history_text for cell in cells] == ['12-19\n00:56', '343.7\n238.4', 'V2 1491 分\n0.2%']
+            assert [cell._history_text for cell in cells] == ['12-19\n00:56', '343.7\n238.4', '1491 分\n0.2%']
             assert all(abs(c.font_size-detail.font_size) < .01 for c in [*cells,*popup._history_headers])
             assert '帧/秒' not in words and popup._history_headers[1].text == '平均帧率\n1% Low'
             assert detail.font_size >= sp(13)
@@ -116,8 +116,8 @@ def main():
                 avg = next(l for l in labels if l.text.startswith('平均帧率'))
                 low = next(l for l in labels if l.text.startswith('1% Low'))
                 assert avg.parent is low.parent and avg.parent.orientation == 'horizontal'
-        if kind in ('快速分数', '多核分数'):
-            assert 'V2' in words
+        if kind in ('快速分数', '多核分数', '快速测试历史', '高压测试历史', '快速测试详情', '高压测试详情'):
+            assert 'V1' not in words and 'V2' not in words
         if kind == '快速分数':
             assert '1136分' in words and '1135796' not in words
             assert '平均物理计算耗时15.2毫秒' in words

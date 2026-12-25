@@ -8,11 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ENGINE = 'plinko-f64-v2'
-ENGINE_LABELS = {'plinko-f64-v1': 'V1', ENGINE: 'V2'}
+NATIVE_ENGINES = {'plinko-f64-v1', ENGINE}
 
 
-def engine_label(record):
-    return ENGINE_LABELS.get(record.get('phys_engine') or record.get('engine'), '')
+def is_native_score(record):
+    return (record.get('phys_engine') or record.get('engine')) in NATIVE_ENGINES
 
 
 def available_workers():

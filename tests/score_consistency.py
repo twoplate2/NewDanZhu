@@ -16,7 +16,7 @@ def main():
     for key in ('engine', 'phys_engine'):
         for tag in ('V1', 'V2'):
             record = {key: 'plinko-f64-' + tag.lower()}
-            assert B._history_score(record, 1147177) == tag + ' 1147 分'
+            assert B._history_score(record, 1147177) == '1147 分'
             assert B._score_text(record, 1147177) == '1147'
     assert B._history_score({}, 12345) == '12345 步/秒'
     assert B._android_context(['arm64-v8a'], '', 'qcom') == ''
